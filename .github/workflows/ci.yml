@@ -38,6 +38,10 @@ jobs:
 
   version-check:
     name: Version Check
+    # A release is cut from the manifest version on every push to master, so
+    # the check only means something on a pull request. On master the version
+    # always equals the newest tag once that release exists.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -46,6 +50,15 @@ jobs:
 
       - name: Check version bumped
         run: |
+          # HEAD is the merge of the PR into its base, so HEAD^1 is the base.
+          # Only shipped code needs a release. Dependency, CI, docs and test
+          # changes ride along with the next one.
+          if git diff --quiet HEAD^1 HEAD -- \
+            custom_components/gabb_wireless gabb gabb_mqtt_publisher.py; then
+            echo "No shipped code changed; version bump not required."
+            exit 0
+          fi
+
           CURRENT_VERSION=$(jq -r .version custom_components/gabb_wireless/manifest.json)
           LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
           LATEST_VERSION=${LATEST_TAG#v}
