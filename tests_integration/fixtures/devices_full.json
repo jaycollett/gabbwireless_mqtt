@@ -1,0 +1,27 @@
+{
+  "lines": [
+    {
+      "gabb_id": "11111111-1111-4111-8111-111111111111",
+      "first_name": "Sam",
+      "last_name": "Example",
+      "profile_image": "",
+      "status": "active",
+      "device_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "line_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "smartcom_device_id": null,
+      "imei": 490154203237518,
+      "sku": "gabb-watch-3e-silver",
+      "mdn": 5555550100,
+      "username": "sam01",
+      "birthDate": "2015-01-01",
+      "productName": "Gabb Watch 3e Silver",
+      "plan": "standard",
+      "is_paired": false,
+      "classifications": ["devices", "gabb-watch-3-silver"],
+      "permissions": ["all", "can_video_call"],
+      "exclude_smartcom": true,
+      "exclude_smartcom_mqtt_sent": true,
+      "activation_date": "2024-01-01T00:00:00+00:00"
+    }
+  ]
+}

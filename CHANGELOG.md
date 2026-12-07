@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.0.0] - 2026-12-06
+
+The integration now uses the Gabb cloud API, the one the MyGabb app talks to. Gabb has been moving devices off the older FiLIP service, and for moved accounts that service signs you in and then returns no devices. If your devices vanished on 0.4.x, this release brings them back.
+
+### Changed
+
+- All data comes from the Gabb cloud API. The FiLIP client is removed.
+- Devices and entities are keyed on the Gabb id of the line. On upgrade, a device is kept in place (entity ids, history and customisations included) when Gabb still reports its old FiLIP device id for the line. A device already moved off FiLIP cannot be matched: its old entries are removed before the new ones are created, so nothing is duplicated and the new entities take over the old entity ids when the device name is the same. Customisations made to those old entities are not carried over.
+- Your stored sign-in carries over. There is no need to remove and re-add the integration.
+- The refresh token is kept in the config entry, so a restart of Home Assistant does not sign in again from scratch.
+- The device name is the child's first and last name on the line. Model and device type come from the product name and SKU, and the phone number from the line.
+- Online is on when the device is not shut down and its last location report is under 45 minutes old. The cloud API has no online flag.
+- A device that is missing from Gabb's location response keeps its last known location. After three polls in a row without it, the entities fed by the location report go unavailable. Phone number, IMEI, device type and model stay available.
+- Home Assistant asks for your password again only when Gabb's sign-in turns it down. Any other failure, a 403 included, is retried on the next poll.
+- The diagnostics download is built from a short list of fields (product, plan, battery, charging, accuracy, how the location was obtained, and the age of the last report). It contains no names, numbers, ids, coordinates or timestamps.
+- Setup now fails with a clear message when sign-in works but the account has no devices.
+- The device tracker's attributes are now limited to how the location was obtained. The `battery_level` attribute is gone; use the battery sensor.
+
+### After upgrading from 0.4.x
+
+- If a device was recreated (see above) and its tracker was assigned to a person, add it back under **Settings → People**. Home Assistant removes a tracker from every person when its old entry is removed, and the person shows as unknown until you select the tracker again. A repair notice lists the trackers this applies to.
+
+### Added
+
+- GPS accuracy on the device tracker.
+- Charging binary sensor.
+- Speed sensor.
+- Altitude and signal strength sensors, created disabled.
+
+### Removed
+
+- Firmware version sensor. The cloud API does not report firmware.
+- The Docker MQTT publisher, its `gabb` package, tests, Dockerfile, and image build workflows. The last version of the publisher is the `v0.4.1` tag. The integration replaces it.
+
 ## [0.4.1] - 2026-06-12
 
 - Bundled an integration icon (original artwork) in `custom_components/gabb_wireless/brand/`, served by Home Assistant's local brands proxy on HA 2026.3 and later. On older HA versions the integration works the same, just without the icon.

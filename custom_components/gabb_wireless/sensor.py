@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -13,47 +12,23 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfLength, UnitOfSpeed
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
-from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
 from .coordinator import GabbConfigEntry, GabbDataUpdateCoordinator
 from .entity import GabbEntity
-
-
-def _parse_gps_date(value: Any) -> datetime.datetime | None:
-    """Parse the gpsDate field into a tz-aware datetime (assume UTC if naive)."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, (int, float)):
-        timestamp = value / 1000 if value > 1e11 else value
-        try:
-            return dt_util.utc_from_timestamp(timestamp)
-        except (OverflowError, OSError, ValueError):
-            return None
-    parsed = dt_util.parse_datetime(str(value))
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed
-
-
-def _string_or_none(value: Any) -> str | None:
-    """Return the value as a string, or None when empty/missing."""
-    if value is None or value == "":
-        return None
-    return str(value)
+from .models import GabbDevice
 
 
 @dataclass(frozen=True, kw_only=True)
 class GabbSensorEntityDescription(SensorEntityDescription):
     """Describes a Gabb Wireless sensor."""
 
-    value_fn: Callable[[dict[str, Any]], StateType | datetime.datetime]
+    value_fn: Callable[[GabbDevice], StateType | datetime.datetime]
+    # False for values read from the line, which need no location report.
+    requires_location: bool = True
 
 
 SENSOR_DESCRIPTIONS: tuple[GabbSensorEntityDescription, ...] = (
@@ -62,47 +37,67 @@ SENSOR_DESCRIPTIONS: tuple[GabbSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.BATTERY,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda device: (
-            int(device["batteryLevel"])
-            if isinstance(device.get("batteryLevel"), (int, float))
-            else None
-        ),
+        value_fn=lambda device: device.battery_level,
     ),
     GabbSensorEntityDescription(
         key="gps_date",
         translation_key="gps_date",
         device_class=SensorDeviceClass.TIMESTAMP,
-        value_fn=lambda device: _parse_gps_date(device.get("gpsDate")),
+        value_fn=lambda device: device.report_time,
+    ),
+    GabbSensorEntityDescription(
+        key="speed",
+        device_class=SensorDeviceClass.SPEED,
+        native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda device: device.speed,
+    ),
+    GabbSensorEntityDescription(
+        key="altitude",
+        translation_key="altitude",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.METERS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        entity_registry_enabled_default=False,
+        value_fn=lambda device: device.altitude,
+    ),
+    GabbSensorEntityDescription(
+        key="signal_strength",
+        translation_key="signal_strength",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda device: device.signal_strength,
     ),
     GabbSensorEntityDescription(
         key="phone_number",
         translation_key="phone_number",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda device: _string_or_none(device.get("phoneNumber")),
+        requires_location=False,
+        value_fn=lambda device: device.phone_number,
     ),
     GabbSensorEntityDescription(
         key="imei",
         translation_key="imei",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda device: _string_or_none(device.get("imei")),
-    ),
-    GabbSensorEntityDescription(
-        key="firmware_version",
-        translation_key="firmware_version",
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda device: _string_or_none(device.get("firmwareVersion")),
+        requires_location=False,
+        value_fn=lambda device: device.imei,
     ),
     GabbSensorEntityDescription(
         key="device_type",
         translation_key="device_type",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda device: _string_or_none(device.get("deviceType")),
+        requires_location=False,
+        value_fn=lambda device: device.sku,
     ),
     GabbSensorEntityDescription(
         key="model",
         translation_key="model",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda device: _string_or_none(device.get("model")),
+        requires_location=False,
+        value_fn=lambda device: device.model,
     ),
 )
 
@@ -122,8 +117,8 @@ async def async_setup_entry(
         if new_ids:
             known_ids.update(new_ids)
             async_add_entities(
-                GabbSensor(coordinator, device_id, description)
-                for device_id in sorted(new_ids)
+                GabbSensor(coordinator, gabb_id, description)
+                for gabb_id in sorted(new_ids)
                 for description in SENSOR_DESCRIPTIONS
             )
 
@@ -132,20 +127,20 @@ async def async_setup_entry(
 
 
 class GabbSensor(GabbEntity, SensorEntity):
-    """A sensor backed by one field of a Gabb device."""
+    """A sensor backed by one property of a Gabb device."""
 
     entity_description: GabbSensorEntityDescription
 
     def __init__(
         self,
         coordinator: GabbDataUpdateCoordinator,
-        device_id: str,
+        gabb_id: str,
         description: GabbSensorEntityDescription,
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator, device_id)
+        super().__init__(coordinator, gabb_id, description.key)
         self.entity_description = description
-        self._attr_unique_id = f"{DOMAIN}_{device_id}_{description.key}"
+        self._requires_location = description.requires_location
 
     @property
     def native_value(self) -> StateType | datetime.datetime:

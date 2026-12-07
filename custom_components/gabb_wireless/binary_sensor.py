@@ -2,17 +2,45 @@
 
 from __future__ import annotations
 
+import datetime
+from collections.abc import Callable
+from dataclasses import dataclass
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
+    BinarySensorEntityDescription,
 )
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
 from .coordinator import GabbConfigEntry, GabbDataUpdateCoordinator
 from .entity import GabbEntity
+from .models import GabbDevice
+
+
+@dataclass(frozen=True, kw_only=True)
+class GabbBinarySensorEntityDescription(BinarySensorEntityDescription):
+    """Describes a Gabb Wireless binary sensor."""
+
+    value_fn: Callable[[GabbDevice, datetime.datetime], bool | None]
+
+
+BINARY_SENSOR_DESCRIPTIONS: tuple[GabbBinarySensorEntityDescription, ...] = (
+    GabbBinarySensorEntityDescription(
+        key="online",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda device, now: device.is_online(now),
+    ),
+    GabbBinarySensorEntityDescription(
+        key="charging",
+        device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
+        value_fn=lambda device, now: device.charging,
+    ),
+)
 
 
 async def async_setup_entry(
@@ -30,29 +58,34 @@ async def async_setup_entry(
         if new_ids:
             known_ids.update(new_ids)
             async_add_entities(
-                GabbOnlineBinarySensor(coordinator, device_id)
-                for device_id in sorted(new_ids)
+                GabbBinarySensor(coordinator, gabb_id, description)
+                for gabb_id in sorted(new_ids)
+                for description in BINARY_SENSOR_DESCRIPTIONS
             )
 
     _async_add_new_devices()
     entry.async_on_unload(coordinator.async_add_listener(_async_add_new_devices))
 
 
-class GabbOnlineBinarySensor(GabbEntity, BinarySensorEntity):
-    """Connectivity binary sensor for a Gabb device."""
+class GabbBinarySensor(GabbEntity, BinarySensorEntity):
+    """A binary sensor backed by one property of a Gabb device."""
 
-    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    entity_description: GabbBinarySensorEntityDescription
 
-    def __init__(self, coordinator: GabbDataUpdateCoordinator, device_id: str) -> None:
+    def __init__(
+        self,
+        coordinator: GabbDataUpdateCoordinator,
+        gabb_id: str,
+        description: GabbBinarySensorEntityDescription,
+    ) -> None:
         """Initialize the binary sensor."""
-        super().__init__(coordinator, device_id)
-        self._attr_unique_id = f"{DOMAIN}_{device_id}_online"
+        super().__init__(coordinator, gabb_id, description.key)
+        self.entity_description = description
 
     @property
     def is_on(self) -> bool | None:
-        """Return True when the device reports itself online."""
+        """Return the sensor state, evaluated at the time of each update."""
         device = self.device
-        if device is None or "online" not in device:
+        if device is None:
             return None
-        return bool(device["online"])
+        return self.entity_description.value_fn(device, dt_util.utcnow())

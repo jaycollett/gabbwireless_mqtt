@@ -28,9 +28,12 @@ from homeassistant.helpers.selector import (
 
 from .api import GabbApiClient, GabbAuthError, GabbConnectionError
 from .const import (
+    CONF_REFRESH_TOKEN,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    ENTRY_MINOR_VERSION,
+    ENTRY_VERSION,
     MIN_SCAN_INTERVAL,
 )
 
@@ -60,19 +63,28 @@ REAUTH_SCHEMA = vol.Schema(
 )
 
 
+class GabbNoDevicesError(Exception):
+    """Raised when sign-in works but the account has no devices."""
+
+
 class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the Gabb Wireless config flow."""
 
-    VERSION = 1
+    VERSION = ENTRY_VERSION
+    MINOR_VERSION = ENTRY_MINOR_VERSION
 
-    async def _async_validate_login(self, username: str, password: str) -> None:
-        """Validate credentials by performing a real login."""
+    async def _async_validate_login(
+        self, username: str, password: str, *, require_devices: bool = False
+    ) -> None:
+        """Validate credentials by signing in to the Gabb cloud."""
         client = GabbApiClient(
             username=username,
             password=password,
             session=async_get_clientsession(self.hass),
         )
         await client.async_login()
+        if require_devices and not await client.async_get_lines():
+            raise GabbNoDevicesError
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -83,11 +95,15 @@ class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
             username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
             try:
-                await self._async_validate_login(username, password)
+                await self._async_validate_login(
+                    username, password, require_devices=True
+                )
             except GabbAuthError:
                 errors["base"] = "invalid_auth"
             except GabbConnectionError:
                 errors["base"] = "cannot_connect"
+            except GabbNoDevicesError:
+                errors["base"] = "no_devices"
             except Exception:
                 _LOGGER.exception("Unexpected error validating Gabb credentials")
                 errors["base"] = "unknown"
@@ -128,10 +144,20 @@ class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error validating Gabb credentials")
                 errors["base"] = "unknown"
             else:
-                return self.async_update_reload_and_abort(
+                self.hass.config_entries.async_update_entry(
                     reauth_entry,
-                    data_updates={CONF_PASSWORD: password},
+                    data={
+                        **reauth_entry.data,
+                        CONF_PASSWORD: password,
+                        # A token issued under the old password is not worth
+                        # keeping.
+                        CONF_REFRESH_TOKEN: None,
+                    },
                 )
+                # The entry has its own update listener, which only reloads
+                # for option changes, so the reload is asked for here.
+                self.hass.config_entries.async_schedule_reload(reauth_entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
