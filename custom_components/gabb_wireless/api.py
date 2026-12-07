@@ -1,39 +1,56 @@
-"""Async API client for the Gabb Wireless (Smartcom FiLIP) cloud service.
+"""Async client for the Gabb cloud API.
 
-This is a self-contained aiohttp client with no dependencies outside of
-Home Assistant's bundled libraries. It mirrors the protocol implemented by
-the ``gabb`` package shipped alongside this repository's MQTT publisher.
+A self-contained aiohttp client with no dependencies outside Home Assistant's
+bundled libraries. It talks to two Gabb services:
+
+* ``gabbid.gabbcloud.com`` for sign-in, token refresh and the list of lines
+  (one line per child device) on the account.
+* ``location.gabbcloud.com`` for the latest location report of each device.
+
+The API is undocumented. Protocol notes, all confirmed against a live account:
+
+* Sign-in takes ``{"username", "password"}`` and returns a 15 minute access
+  token and a 30 day refresh token, both JWTs. Wrong credentials are HTTP 422.
+* Refresh takes ``{"token": <refresh token>}`` and rotates both tokens.
+* Data requests need only ``Authorization: Bearer <access token>``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import datetime
+import json
 import logging
 from typing import Any
 
 import aiohttp
 
+from .const import VERSION
+
 _LOGGER = logging.getLogger(__name__)
 
-AUTH_URL = "https://api.myfilip.com/v2/sso/gabb"
-REFRESH_URL = "https://api.myfilip.com/v2/token/refresh"
-MAP_URL = "https://api.myfilip.com/v2/map"
+GABB_ID_URL = "https://gabbid.gabbcloud.com"
+LOCATION_URL = "https://location.gabbcloud.com"
 
-APP_BUILD = "1.28 (966)"
+LOGIN_URL = f"{GABB_ID_URL}/v3/device/login/parent"
+REFRESH_URL = f"{GABB_ID_URL}/v3/device/login/refresh"
+LINES_URL = f"{GABB_ID_URL}/v3/device/account/devices/full"
+LOCATIONS_URL = f"{LOCATION_URL}/api/location/get-all"
 
-REQUIRED_HEADERS = {
-    "X-Accept-Language": "en-US",
-    "X-Accept-Offset": "-5.000000",
-    "Accept-Version": "1.0",
-    "User-Agent": "FiLIP-iOS",
-    "X-Accept-Version": "1.0",
-    "Content-Type": "application/json",
-}
+USER_AGENT = f"gabb_wireless-homeassistant/{VERSION}"
 
-REQUEST_TIMEOUT = 15
-TOKEN_EXPIRY_MARGIN = datetime.timedelta(seconds=60)
+REQUEST_TIMEOUT = 20
+# Refresh this long before the access token expires, so a request never goes
+# out with a token that is about to lapse.
+TOKEN_EXPIRY_MARGIN = datetime.timedelta(seconds=120)
+# Used when the access token carries no readable expiry.
 FALLBACK_TOKEN_LIFETIME = datetime.timedelta(minutes=10)
+
+# Sign-in answers 422 for wrong credentials; 401/403 are treated the same way.
+_LOGIN_REJECTED = (401, 403, 422)
+_UNAUTHORIZED = (401, 403)
 
 
 class GabbApiError(Exception):
@@ -41,37 +58,44 @@ class GabbApiError(Exception):
 
 
 class GabbAuthError(GabbApiError):
-    """Raised when authentication fails (bad credentials or rejected token)."""
+    """Raised when the account credentials are rejected."""
 
 
 class GabbConnectionError(GabbApiError):
     """Raised when the Gabb API cannot be reached or returns garbage."""
 
 
-def _parse_exp_date(value: Any) -> datetime.datetime:
-    """Parse the token expiry from the API into an aware UTC datetime."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    if value is None:
-        return now + FALLBACK_TOKEN_LIFETIME
-    if isinstance(value, (int, float)):
-        # Heuristic: epoch milliseconds vs seconds.
-        timestamp = value / 1000 if value > 1e11 else value
-        try:
-            return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return now + FALLBACK_TOKEN_LIFETIME
+class _TokenRejected(GabbApiError):
+    """Raised internally when a request or refresh is answered with 401/403."""
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _token_expiry(token: str) -> datetime.datetime:
+    """Read the ``exp`` claim of a JWT without verifying it."""
     try:
-        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        _LOGGER.debug("Could not parse token expiry %r; using fallback lifetime", value)
-        return now + FALLBACK_TOKEN_LIFETIME
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        return datetime.datetime.fromtimestamp(
+            float(claims["exp"]), datetime.timezone.utc
+        )
+    except (
+        IndexError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        OSError,
+        binascii.Error,
+    ):
+        return _utcnow() + FALLBACK_TOKEN_LIFETIME
 
 
 class GabbApiClient:
-    """Minimal async client for the Gabb / FiLIP API."""
+    """Minimal async client for the Gabb cloud API."""
 
     def __init__(
         self,
@@ -85,116 +109,158 @@ class GabbApiClient:
         self._session = session
         self._access_token: str | None = None
         self._refresh_token: str | None = None
-        self._exp_date: datetime.datetime | None = None
+        self._access_expires: datetime.datetime | None = None
         self._token_lock = asyncio.Lock()
 
     @property
-    def _token_expired(self) -> bool:
-        if self._access_token is None or self._exp_date is None:
+    def _token_expiring(self) -> bool:
+        if self._access_token is None or self._access_expires is None:
             return True
-        now = datetime.datetime.now(datetime.timezone.utc)
-        return self._exp_date - TOKEN_EXPIRY_MARGIN <= now
+        return self._access_expires - TOKEN_EXPIRY_MARGIN <= _utcnow()
 
-    async def _request_json(
+    async def _request(
         self,
         method: str,
         url: str,
         *,
-        json: dict[str, Any] | None = None,
-        authorized: bool = False,
-    ) -> dict[str, Any]:
-        """Perform a request and return the decoded JSON body."""
-        headers = dict(REQUIRED_HEADERS)
-        if authorized:
-            headers["Authorization"] = f"Bearer {self._access_token}"
+        json_body: dict[str, Any] | None = None,
+        bearer: str | None = None,
+    ) -> tuple[int, Any]:
+        """Perform a request and return ``(status, decoded JSON or None)``.
+
+        Bodies are never logged here: sign-in and refresh responses carry
+        tokens and account details.
+        """
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        if json_body is not None:
+            headers["Content-Type"] = "application/json"
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                response = await self._session.request(
-                    method, url, json=json, headers=headers
-                )
-                if response.status in (401, 403):
-                    raise GabbAuthError(
-                        f"Gabb API rejected the request ({response.status})"
-                    )
-                if response.status >= 400:
-                    raise GabbConnectionError(
-                        f"Gabb API returned HTTP {response.status} for {url}"
-                    )
-                try:
-                    body: dict[str, Any] = await response.json(content_type=None)
-                except (aiohttp.ContentTypeError, ValueError) as err:
-                    raise GabbConnectionError(
-                        "Gabb API returned a non-JSON response"
-                    ) from err
+                async with self._session.request(
+                    method, url, json=json_body, headers=headers
+                ) as response:
+                    status = response.status
+                    try:
+                        body = await response.json(content_type=None)
+                    except (aiohttp.ContentTypeError, ValueError):
+                        body = None
         except TimeoutError as err:
             raise GabbConnectionError(f"Timeout talking to {url}") from err
         except aiohttp.ClientError as err:
-            raise GabbConnectionError(f"Error talking to {url}: {err}") from err
-        if not isinstance(body, dict):
-            raise GabbConnectionError("Gabb API returned an unexpected payload")
-        return body
+            raise GabbConnectionError(
+                f"Error talking to {url}: {type(err).__name__}"
+            ) from err
+        return status, body
 
-    def _store_tokens(self, body: dict[str, Any]) -> None:
-        data = body.get("data")
-        if not isinstance(data, dict) or not data.get("accessToken"):
-            raise GabbAuthError("Gabb API response did not contain an access token")
-        self._access_token = data["accessToken"]
-        self._refresh_token = data.get("refreshToken")
-        self._exp_date = _parse_exp_date(data.get("expDate"))
+    def _store_tokens(self, body: Any) -> None:
+        access = body.get("access_token") if isinstance(body, dict) else None
+        if not isinstance(access, str) or not access:
+            raise GabbConnectionError(
+                "Gabb sign-in response did not contain an access token"
+            )
+        self._access_token = access
+        self._access_expires = _token_expiry(access)
+        refresh = body.get("refresh_token")
+        if isinstance(refresh, str) and refresh:
+            self._refresh_token = refresh
 
-    async def async_login(self) -> None:
-        """Authenticate with username/password and store tokens."""
-        body = await self._request_json(
+    async def _login(self) -> None:
+        status, body = await self._request(
             "POST",
-            AUTH_URL,
-            json={
-                "appBuild": APP_BUILD,
-                "username": self._username,
-                "password": self._password,
-            },
+            LOGIN_URL,
+            json_body={"username": self._username, "password": self._password},
         )
+        if status in _LOGIN_REJECTED:
+            raise GabbAuthError(f"Gabb rejected the sign-in (HTTP {status})")
+        if status >= 400:
+            raise GabbConnectionError(f"Gabb sign-in failed with HTTP {status}")
         self._store_tokens(body)
 
-    async def _async_refresh(self) -> None:
-        """Refresh the access token, falling back to a full login."""
+    async def _refresh(self) -> None:
+        status, body = await self._request(
+            "POST", REFRESH_URL, json_body={"token": self._refresh_token}
+        )
+        if status in _LOGIN_REJECTED:
+            raise _TokenRejected(f"Refresh token rejected (HTTP {status})")
+        if status >= 400:
+            raise GabbConnectionError(f"Gabb token refresh failed with HTTP {status}")
+        self._store_tokens(body)
+
+    async def _renew(self) -> None:
+        """Get a new access token: refresh if possible, otherwise sign in."""
         if self._refresh_token:
             try:
-                body = await self._request_json(
-                    "POST",
-                    REFRESH_URL,
-                    json={"refreshToken": self._refresh_token},
-                )
-                self._store_tokens(body)
-            except GabbAuthError:
-                _LOGGER.debug("Token refresh rejected; retrying with full login")
+                await self._refresh()
+            except _TokenRejected:
+                _LOGGER.debug("Refresh token rejected; signing in again")
+                self._refresh_token = None
             else:
                 return
-        await self.async_login()
+        await self._login()
 
-    async def _async_ensure_token(self) -> None:
+    async def async_login(self) -> None:
+        """Sign in with the account credentials and store the tokens."""
         async with self._token_lock:
-            if self._token_expired:
-                await self._async_refresh()
+            await self._login()
 
-    async def async_get_devices(self) -> dict[str, dict[str, Any]]:
-        """Fetch device map data, returned as a dict keyed by str(device id)."""
-        await self._async_ensure_token()
-        try:
-            body = await self._request_json("GET", MAP_URL, authorized=True)
-        except GabbAuthError:
-            # Token may have been revoked server-side; re-login once and retry.
+    async def _async_get(self, url: str) -> Any:
+        """GET a resource with the access token.
+
+        A 401 is answered with a token refresh, then with a full sign-in, and
+        only then reported as an authentication failure.
+        """
+        async with self._token_lock:
+            if self._token_expiring:
+                await self._renew()
+            token = self._access_token
+
+        status, body = await self._request("GET", url, bearer=token)
+
+        if status in _UNAUTHORIZED:
+            _LOGGER.debug("Access token rejected (HTTP %s); renewing", status)
             async with self._token_lock:
-                await self.async_login()
-            body = await self._request_json("GET", MAP_URL, authorized=True)
+                await self._renew()
+                token = self._access_token
+            status, body = await self._request("GET", url, bearer=token)
 
-        data = body.get("data")
-        devices_raw = data.get("Devices") if isinstance(data, dict) else None
-        if not isinstance(devices_raw, list):
-            raise GabbConnectionError("Gabb map response did not contain device data")
+        if status in _UNAUTHORIZED:
+            _LOGGER.debug("Renewed token rejected (HTTP %s); signing in", status)
+            async with self._token_lock:
+                self._refresh_token = None
+                await self._login()
+                token = self._access_token
+            status, body = await self._request("GET", url, bearer=token)
 
-        devices: dict[str, dict[str, Any]] = {}
-        for device in devices_raw:
-            if not isinstance(device, dict) or device.get("id") is None:
-                continue
-            devices[str(device["id"])] = device
-        return devices
+        if status in _UNAUTHORIZED:
+            raise GabbAuthError(f"Gabb rejected a fresh sign-in token (HTTP {status})")
+        if status >= 400:
+            raise GabbConnectionError(f"Gabb API returned HTTP {status} for {url}")
+        if body is None:
+            raise GabbConnectionError(f"Gabb API returned a non-JSON response for {url}")
+        return body
+
+    async def async_get_lines(self) -> list[dict[str, Any]]:
+        """Return the lines on the account, one per child device."""
+        body = await self._async_get(LINES_URL)
+        lines = body.get("lines") if isinstance(body, dict) else None
+        if not isinstance(lines, list):
+            raise GabbConnectionError("Gabb device list response had no lines")
+        return [
+            line for line in lines if isinstance(line, dict) and line.get("gabb_id")
+        ]
+
+    async def async_get_locations(self) -> list[dict[str, Any]]:
+        """Return the latest location report of each device.
+
+        The ``force`` query parameter is deliberately not sent.
+        """
+        body = await self._async_get(LOCATIONS_URL)
+        if not isinstance(body, list):
+            raise GabbConnectionError("Gabb location response was not a list")
+        return [
+            record
+            for record in body
+            if isinstance(record, dict) and record.get("gabb_id")
+        ]

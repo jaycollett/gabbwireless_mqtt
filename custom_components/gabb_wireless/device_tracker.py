@@ -8,29 +8,11 @@ from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
 from .coordinator import GabbConfigEntry, GabbDataUpdateCoordinator
 from .entity import GabbEntity
 
-# Fields surfaced as dedicated entities (or core tracker state) that should
-# not be duplicated in extra_state_attributes. SafeZones is a nested list and
-# is excluded entirely.
-EXCLUDED_ATTRIBUTES = {
-    "id",
-    "latitude",
-    "longitude",
-    "batteryLevel",
-    "gpsDate",
-    "online",
-    "phoneNumber",
-    "imei",
-    "firmwareVersion",
-    "deviceType",
-    "model",
-    "SafeZones",
-}
-
-ACCURACY_KEYS = ("accuracy", "gpsAccuracy", "locationAccuracy")
+# Non-identifying report details worth having as attributes.
+ATTRIBUTE_KEYS = ("source", "location_technology")
 
 
 async def async_setup_entry(
@@ -48,8 +30,7 @@ async def async_setup_entry(
         if new_ids:
             known_ids.update(new_ids)
             async_add_entities(
-                GabbDeviceTracker(coordinator, device_id)
-                for device_id in sorted(new_ids)
+                GabbDeviceTracker(coordinator, gabb_id) for gabb_id in sorted(new_ids)
             )
 
     _async_add_new_devices()
@@ -62,49 +43,43 @@ class GabbDeviceTracker(GabbEntity, TrackerEntity):
     _attr_name = None
     _attr_source_type = SourceType.GPS
 
-    def __init__(self, coordinator: GabbDataUpdateCoordinator, device_id: str) -> None:
+    def __init__(self, coordinator: GabbDataUpdateCoordinator, gabb_id: str) -> None:
         """Initialize the tracker."""
-        super().__init__(coordinator, device_id)
-        self._attr_unique_id = f"{DOMAIN}_{device_id}_device_tracker"
+        super().__init__(coordinator, gabb_id, "device_tracker")
 
     @property
     def latitude(self) -> float | None:
         """Return the device latitude."""
-        device = self.device or {}
-        value = device.get("latitude")
-        return float(value) if isinstance(value, (int, float)) else None
+        device = self.device
+        return device.latitude if device else None
 
     @property
     def longitude(self) -> float | None:
         """Return the device longitude."""
-        device = self.device or {}
-        value = device.get("longitude")
-        return float(value) if isinstance(value, (int, float)) else None
+        device = self.device
+        return device.longitude if device else None
 
     @property
     def battery_level(self) -> int | None:
         """Return the device battery level."""
-        device = self.device or {}
-        value = device.get("batteryLevel")
-        return int(value) if isinstance(value, (int, float)) else None
+        device = self.device
+        return device.battery_level if device else None
 
     @property
     def location_accuracy(self) -> float:
-        """Return the GPS accuracy if the API provides one."""
-        device = self.device or {}
-        for key in ACCURACY_KEYS:
-            value = device.get(key)
-            if isinstance(value, (int, float)) and value > 0:
-                return float(value)
-        return 0
+        """Return the reported accuracy of the fix in meters, 0 if unknown."""
+        device = self.device
+        accuracy = device.accuracy if device else None
+        return accuracy if accuracy is not None else 0
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose remaining simple device fields as attributes."""
-        device = self.device or {}
+        """Expose how the location was obtained."""
+        device = self.device
+        if device is None or device.location is None:
+            return {}
         return {
-            key: value
-            for key, value in device.items()
-            if key not in EXCLUDED_ATTRIBUTES
-            and isinstance(value, (str, int, float, bool, type(None)))
+            key: device.location[key]
+            for key in ATTRIBUTE_KEYS
+            if isinstance(device.location.get(key), str)
         }

@@ -60,19 +60,27 @@ REAUTH_SCHEMA = vol.Schema(
 )
 
 
+class GabbNoDevicesError(Exception):
+    """Raised when sign-in works but the account has no devices."""
+
+
 class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the Gabb Wireless config flow."""
 
-    VERSION = 1
+    VERSION = 2
 
-    async def _async_validate_login(self, username: str, password: str) -> None:
-        """Validate credentials by performing a real login."""
+    async def _async_validate_login(
+        self, username: str, password: str, *, require_devices: bool = False
+    ) -> None:
+        """Validate credentials by signing in to the Gabb cloud."""
         client = GabbApiClient(
             username=username,
             password=password,
             session=async_get_clientsession(self.hass),
         )
         await client.async_login()
+        if require_devices and not await client.async_get_lines():
+            raise GabbNoDevicesError
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -83,11 +91,15 @@ class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
             username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
             try:
-                await self._async_validate_login(username, password)
+                await self._async_validate_login(
+                    username, password, require_devices=True
+                )
             except GabbAuthError:
                 errors["base"] = "invalid_auth"
             except GabbConnectionError:
                 errors["base"] = "cannot_connect"
+            except GabbNoDevicesError:
+                errors["base"] = "no_devices"
             except Exception:
                 _LOGGER.exception("Unexpected error validating Gabb credentials")
                 errors["base"] = "unknown"

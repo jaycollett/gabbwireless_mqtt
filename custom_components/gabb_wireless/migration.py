@@ -1,0 +1,162 @@
+"""Clean up registry entries left by the 0.4.x releases.
+
+Those releases talked to the older FiLIP service and keyed every device and
+entity on its numeric FiLIP device id. Entries are now keyed on the gabb_id
+(a UUID). Old entries must never sit next to new ones, so before any entity is
+created each old device is either rekeyed onto its gabb_id (keeping entity ids,
+customisations and history) or removed.
+
+Which old device corresponds to which gabb_id is decided in one place:
+``match_legacy_devices``.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from .const import DOMAIN
+from .models import GabbDevice
+
+_LOGGER = logging.getLogger(__name__)
+
+# Entity keys of the 0.4.x releases, longest first so suffix matching is exact.
+_LEGACY_KEYS = (
+    "firmware_version",
+    "device_tracker",
+    "phone_number",
+    "device_type",
+    "gps_date",
+    "battery",
+    "online",
+    "model",
+    "imei",
+)
+# Keys that no longer have an entity; these are removed even on a match.
+_RETIRED_KEYS = frozenset({"firmware_version"})
+
+
+@dataclass(frozen=True)
+class LegacyDevice:
+    """A device registered by a 0.4.x release."""
+
+    legacy_id: str
+    name: str | None
+
+
+def _is_gabb_id(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _split_unique_id(unique_id: str) -> tuple[str, str] | None:
+    """Split ``gabb_wireless_<device id>_<key>`` into ``(device id, key)``."""
+    prefix = f"{DOMAIN}_"
+    if not unique_id.startswith(prefix):
+        return None
+    rest = unique_id[len(prefix) :]
+    for key in _LEGACY_KEYS:
+        suffix = f"_{key}"
+        if rest.endswith(suffix) and len(rest) > len(suffix):
+            return rest[: -len(suffix)], key
+    return None
+
+
+def match_legacy_devices(
+    legacy_devices: list[LegacyDevice], devices: dict[str, GabbDevice]
+) -> dict[str, str]:
+    """Map old FiLIP device ids to gabb_ids.
+
+    Devices left out of the result are removed rather than rekeyed. Nothing
+    stored by the 0.4.x releases identifies a device on the new service, so no
+    match is attempted and every old entry is replaced.
+    """
+    return {}
+
+
+@callback
+def async_migrate_legacy_registry(
+    hass: HomeAssistant, entry: ConfigEntry, devices: dict[str, GabbDevice]
+) -> None:
+    """Rekey or remove every 0.4.x registry entry of this config entry.
+
+    Safe to run on every setup: once no old entries are left it does nothing.
+    """
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+
+    legacy_entities: list[tuple[er.RegistryEntry, str, str]] = []
+    for entity in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        parts = _split_unique_id(entity.unique_id)
+        if parts is not None and not _is_gabb_id(parts[0]):
+            legacy_entities.append((entity, parts[0], parts[1]))
+
+    legacy_devices: dict[str, dr.DeviceEntry] = {}
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        for domain, identifier in device.identifiers:
+            if domain == DOMAIN and not _is_gabb_id(identifier):
+                legacy_devices[identifier] = device
+
+    if not legacy_entities and not legacy_devices:
+        return
+
+    legacy_ids = set(legacy_devices) | {legacy_id for _, legacy_id, _ in legacy_entities}
+    candidates = [
+        LegacyDevice(
+            legacy_id=legacy_id,
+            name=(
+                (legacy_devices[legacy_id].name_by_user or legacy_devices[legacy_id].name)
+                if legacy_id in legacy_devices
+                else None
+            ),
+        )
+        for legacy_id in sorted(legacy_ids)
+    ]
+    mapping: dict[str, str] = {}
+    for legacy_id, gabb_id in match_legacy_devices(candidates, devices).items():
+        # Trust only matches onto a known device, and only one per device.
+        if legacy_id in legacy_ids and gabb_id in devices:
+            if gabb_id not in mapping.values():
+                mapping[legacy_id] = gabb_id
+
+    rekeyed = removed = 0
+    for entity, legacy_id, key in legacy_entities:
+        gabb_id = mapping.get(legacy_id)
+        new_unique_id = f"{DOMAIN}_{gabb_id}_{key}"
+        if (
+            gabb_id is None
+            or key in _RETIRED_KEYS
+            or ent_reg.async_get_entity_id(entity.domain, DOMAIN, new_unique_id)
+        ):
+            ent_reg.async_remove(entity.entity_id)
+            removed += 1
+        else:
+            ent_reg.async_update_entity(entity.entity_id, new_unique_id=new_unique_id)
+            rekeyed += 1
+
+    for legacy_id, device in legacy_devices.items():
+        gabb_id = mapping.get(legacy_id)
+        if gabb_id is None or dev_reg.async_get_device(
+            identifiers={(DOMAIN, gabb_id)}
+        ):
+            dev_reg.async_remove_device(device.id)
+        else:
+            dev_reg.async_update_device(
+                device.id, new_identifiers={(DOMAIN, gabb_id)}
+            )
+
+    _LOGGER.info(
+        "Migrated Gabb Wireless entries from the 0.4.x releases: "
+        "%s entities kept, %s removed",
+        rekeyed,
+        removed,
+    )

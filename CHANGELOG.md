@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.0.0] - 2026-12-06
+
+The integration now uses the Gabb cloud API, the one the MyGabb app talks to. Gabb has been moving devices off the older FiLIP service, and for moved accounts that service signs you in and then returns no devices. If your devices vanished on 0.4.x, this release brings them back.
+
+### Changed
+
+- All data comes from the Gabb cloud API. The FiLIP client is removed.
+- Devices and entities are keyed on the Gabb id of the line. On upgrade the entries created by 0.4.x are removed before the new ones are created, so nothing is duplicated and the new entities take over the old entity ids when the device name is the same. Customisations made to the old entities are not carried over.
+- Your stored sign-in carries over. There is no need to remove and re-add the integration.
+- The device name is the child's first and last name on the line. Model and device type come from the product name and SKU, and the phone number from the line.
+- Online is on when the device is not shut down and its last location report is under 45 minutes old. The cloud API has no online flag.
+- A device that is missing from Gabb's location response keeps its last known location and goes unavailable only after three polls in a row without it.
+- Setup now fails with a clear message when sign-in works but the account has no devices.
+- The device tracker's attributes are now limited to how the location was obtained.
+
+### Added
+
+- GPS accuracy on the device tracker.
+- Charging binary sensor.
+- Speed sensor.
+- Altitude and signal strength sensors, created disabled.
+
+### Removed
+
+- Firmware version sensor. The cloud API does not report firmware.
+- The Docker MQTT publisher, its `gabb` package, tests, Dockerfile, and image build workflows. The last version of the publisher is the `v0.4.1` tag. The integration replaces it.
+
 ## [0.4.1] - 2026-06-12
 
 - Bundled an integration icon (original artwork) in `custom_components/gabb_wireless/brand/`, served by Home Assistant's local brands proxy on HA 2026.3 and later. On older HA versions the integration works the same, just without the icon.

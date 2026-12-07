@@ -3,13 +3,13 @@
     "step": {
       "user": {
         "title": "Connect to Gabb Wireless",
-        "description": "Sign in with your Gabb parent/guardian account.",
+        "description": "Sign in with your Gabb parent account.",
         "data": {
           "username": "Username",
           "password": "Password"
         },
         "data_description": {
-          "username": "The email address or username for your Gabb account.",
+          "username": "The email address you use to sign in to the MyGabb app or gabb.com.",
           "password": "The password for your Gabb account."
         }
       },
@@ -23,8 +23,9 @@
     },
     "error": {
       "invalid_auth": "Invalid username or password.",
-      "cannot_connect": "Failed to connect to the Gabb service.",
-      "unknown": "Unexpected error. Check the logs for details."
+      "cannot_connect": "Could not reach the Gabb service. Check your connection and try again.",
+      "unknown": "Unexpected error. Check the logs for details.",
+      "no_devices": "Sign-in worked, but this account has no Gabb devices. Check that you are using the parent account the devices are on."
     },
     "abort": {
       "already_configured": "This Gabb account is already configured.",
@@ -49,14 +50,17 @@
       "gps_date": {
         "name": "Last GPS fix"
       },
+      "altitude": {
+        "name": "Altitude"
+      },
+      "signal_strength": {
+        "name": "Signal strength"
+      },
       "phone_number": {
         "name": "Phone number"
       },
       "imei": {
         "name": "IMEI"
-      },
-      "firmware_version": {
-        "name": "Firmware version"
       },
       "device_type": {
         "name": "Device type"

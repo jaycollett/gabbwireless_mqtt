@@ -18,9 +18,6 @@ jobs:
           python-version: '3.13'
 
       - name: Install dependencies
-        # The integration tests are independent of the MQTT publisher tests
-        # in tests/ (which have their own dependencies), so install only what
-        # the integration needs here.
         run: pip install ruff pytest-homeassistant-custom-component
 
       - name: Run linting
@@ -54,7 +51,7 @@ jobs:
           # Only shipped code needs a release. Dependency, CI, docs and test
           # changes ride along with the next one.
           if git diff --quiet HEAD^1 HEAD -- \
-            custom_components/gabb_wireless gabb gabb_mqtt_publisher.py; then
+            custom_components/gabb_wireless; then
             echo "No shipped code changed; version bump not required."
             exit 0
           fi
