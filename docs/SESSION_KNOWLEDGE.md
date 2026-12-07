@@ -65,6 +65,8 @@ Limits of the evidence: one account, one Gabb Watch 3e that was powered off (las
 - Integration test venv used during development: `/tmp/gabb_ha_test_venv` (ephemeral, rebuild with `pip install pytest-homeassistant-custom-component`).
 - (2026-12-06) **Ruff rules are pinned in `ruff.toml`** (`E4`, `E7`, `E9`, `F`). CI installs ruff unpinned, and ruff 0.17 widened its built-in default rule set, which turned CI red on master with no code change (UP017, I001, FURB162 in the integration). The wider set reports 18 findings across the repo, none of them bugs; adopting it is a separate cleanup that touches shipped code and so needs a version bump.
 - (2026-12-06) **GitHub disables scheduled workflows after 60 days without repo activity.** `Validate` went to `disabled_inactivity` around the end of September 2026. Check `gh workflow list --all` after any quiet stretch and re-enable with `gh workflow enable`.
+- (2026-12-06) **A workflow re-enabled after `disabled_inactivity` can still be stuck.** `Validate` showed as active, yet pushes and pull requests created no run and manual dispatches sat `queued` forever with zero jobs (and could not be cancelled). `gh workflow disable <id>` followed by `gh workflow enable <id>` cleared it; the next dispatch ran in under a minute. If runs sit queued with no jobs, cycle the workflow before looking for a YAML problem.
+- (2026-12-06) **HACS validates manifest `categories`.** The HACS action warns when the manifest has none. The manifest lists `presence_location.trackers`; the allowed values are at https://contributors.home-assistant.io/core/integrations/categories/.
 
 ## Verification commands
 

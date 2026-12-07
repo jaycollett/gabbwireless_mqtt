@@ -1,6 +1,7 @@
 {
   "domain": "gabb_wireless",
   "name": "Gabb Wireless",
+  "categories": ["presence_location.trackers"],
   "codeowners": ["@jaycollett"],
   "config_flow": true,
   "documentation": "https://github.com/jaycollett/gabbwireless_mqtt",
