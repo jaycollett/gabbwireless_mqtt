@@ -321,3 +321,64 @@ async def test_scan_interval_is_clamped(hass, lines, locations, options) -> None
     interval = entry.runtime_data.update_interval.total_seconds()
     assert interval == (60 if options["scan_interval"] == 5 else 300)
     assert dt_util.utcnow().tzinfo is not None
+
+
+async def test_rotated_refresh_token_is_stored_without_a_reload(
+    hass, lines, locations
+) -> None:
+    """The entry keeps the newest refresh token and is not reloaded for it."""
+    entry = make_entry(hass)
+    with (
+        mock_api(lines, locations),
+        patch("custom_components.gabb_wireless.GabbApiClient") as client_class,
+    ):
+        client = client_class.return_value
+        client.async_get_lines = AsyncMock(return_value=lines)
+        client.async_get_locations = AsyncMock(return_value=locations)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        kwargs = client_class.call_args.kwargs
+        assert kwargs["refresh_token"] is None
+        coordinator = entry.runtime_data
+
+        kwargs["on_refresh_token"]("rotated-1")
+        kwargs["on_refresh_token"]("rotated-1")
+        await hass.async_block_till_done()
+
+    assert entry.data == {**ENTRY_DATA, "refresh_token": "rotated-1"}
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is coordinator
+    assert client_class.call_count == 1
+
+
+async def test_stored_refresh_token_is_given_to_the_client(
+    hass, lines, locations
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="parent@example.com",
+        data={**ENTRY_DATA, "refresh_token": "kept"},
+        version=2,
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.gabb_wireless.GabbApiClient") as client_class:
+        client = client_class.return_value
+        client.async_get_lines = AsyncMock(return_value=lines)
+        client.async_get_locations = AsyncMock(return_value=locations)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert client_class.call_args.kwargs["refresh_token"] == "kept"
+
+
+async def test_options_change_reloads_the_entry(hass, lines, locations) -> None:
+    entry = make_entry(hass)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        first = entry.runtime_data
+        hass.config_entries.async_update_entry(entry, options={"scan_interval": 120})
+        await hass.async_block_till_done()
+    assert entry.runtime_data is not first
+    assert entry.runtime_data.update_interval.total_seconds() == 120

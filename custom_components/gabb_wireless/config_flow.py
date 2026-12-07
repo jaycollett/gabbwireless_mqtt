@@ -28,9 +28,12 @@ from homeassistant.helpers.selector import (
 
 from .api import GabbApiClient, GabbAuthError, GabbConnectionError
 from .const import (
+    CONF_REFRESH_TOKEN,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    ENTRY_MINOR_VERSION,
+    ENTRY_VERSION,
     MIN_SCAN_INTERVAL,
 )
 
@@ -67,7 +70,8 @@ class GabbNoDevicesError(Exception):
 class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the Gabb Wireless config flow."""
 
-    VERSION = 2
+    VERSION = ENTRY_VERSION
+    MINOR_VERSION = ENTRY_MINOR_VERSION
 
     async def _async_validate_login(
         self, username: str, password: str, *, require_devices: bool = False
@@ -142,7 +146,8 @@ class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 return self.async_update_reload_and_abort(
                     reauth_entry,
-                    data_updates={CONF_PASSWORD: password},
+                    # A token issued under the old password is not worth keeping.
+                    data_updates={CONF_PASSWORD: password, CONF_REFRESH_TOKEN: None},
                 )
 
         return self.async_show_form(

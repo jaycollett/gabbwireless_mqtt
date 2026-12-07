@@ -68,8 +68,9 @@ Version 1.0.0 moves the integration from the older FiLIP service to the Gabb clo
 What to expect when you update:
 
 - Your sign-in carries over. You do not need to remove and re-add the integration.
-- Devices and entities are recreated under new internal ids. They take over the old entity ids when the device name is unchanged. Customisations made to the old entities (renames, areas, disabled state) are not carried over.
-- The device is now named after the child's first and last name on the Gabb line. If the old service used a different name, your entity ids change and automations that reference them need updating.
+- Devices and entities move to new internal ids. If Gabb still reports the old service's device id for a line, the existing device and entities are kept as they are, with their entity ids, history and customisations.
+- For a device Gabb has already moved off the old service, there is nothing to match it by. Its old entries are removed and created again. The new entities take over the old entity ids when the device name is unchanged, but customisations made to the old entities (renames, areas, disabled state) are not carried over. This is the case for any account whose devices had disappeared on 0.4.x.
+- A recreated device is named after the child's first and last name on the Gabb line. If the old service used a different name, the entity ids change and automations that reference them need updating.
 - The firmware version sensor is gone, because the cloud API does not report firmware.
 - The extra attributes that used to ride on the device tracker (ICCID, serial number, and so on) are gone. The tracker now carries only how the location was obtained.
 - Online is now worked out from the last location report, because the cloud API has no online flag.

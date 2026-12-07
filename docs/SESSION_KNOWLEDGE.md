@@ -10,6 +10,8 @@ A Home Assistant custom integration for Gabb Wireless kids' watches and phones, 
 - `models.py`: `GabbDevice`, one line from `devices/full` joined with its newest record from `get-all`, keyed on `gabb_id`.
 - `coordinator.py`: polls `get-all` every interval, `devices/full` at startup and hourly, and applies the three-miss rule.
 - `migration.py`: removes or rekeys registry entries left by 0.4.x. `match_legacy_devices` is the single place that decides whether an old device maps to a new one.
+- Config entry versions: 1.x is a 0.4.x entry; `async_migrate_entry` takes it to 2.1 offline (credentials untouched); `async_setup_entry` runs the registry migration after the first successful poll and then sets 2.2, so it runs once and a failed sign-in leaves the registry alone until reauth. New entries start at 2.2.
+- The rotated refresh token is stored in `entry.data["refresh_token"]`. That updates the entry every 15 minutes or so, which is why the update listener reloads only when the options changed.
 - Config flow + reauth + options (poll interval). Platforms: device_tracker, sensor, binary_sensor.
 - Tests in `tests_integration/` (need `pytest-homeassistant-custom-component`, run with `--asyncio-mode=auto`). The JSON under `tests_integration/fixtures/` mirrors the live response shapes with made-up values.
 
@@ -39,6 +41,14 @@ Corrections to what the other public client (kbroadbent/home-assistant-gabb) ass
 **The FiLIP service is empty for moved accounts.** On 2026-12-06 `POST api.myfilip.com/v2/sso/gabb` still returned 200 for the test account, and `GET /v2/map` returned `Devices: []` and `SafeZones: []`. The one line on that account has `exclude_smartcom: true` and `smartcom_device_id: null`. This is the cause of issue #30 (sign-in works, no devices). The current MyGabb app no longer contains the FiLIP host.
 
 Limits of the evidence: one account, one Gabb Watch 3e that was powered off (last report two days old). Multi-device accounts, intermittent drop-outs from `get-all`, the units of `speed`, `altitude` and `signal_strength`, and the 0.4.x upgrade on a real install are unverified.
+
+## Upgrade from 0.4.x (decided 2026-12-06)
+
+- An old device is matched to a line only when the line's `smartcom_device_id` equals the old FiLIP device id exactly. Matched devices are rekeyed in place, so entity ids, history and customisations carry over. Matching by name, or pairing a sole old device with a sole new one, was ruled out as guessing.
+- IMEI matching is not possible: 0.4.x stored the FiLIP id only, its IMEI sensor is not a restore-state entity, and the recorder is not queried.
+- **Accounts already dropped from FiLIP report `smartcom_device_id: null` (the owner's does), so nothing matches.** Their old entries are removed and they get fresh entities, under the same entity ids where the device name is unchanged. These are the accounts that had lost their devices on 0.4.x.
+- The old firmware sensor is removed in every case.
+- This path is tested with registry fixtures only. No account with a non-null `smartcom_device_id` was available, so the type and format of that field on a live line are unconfirmed; the matcher compares it as a trimmed string.
 
 ## Open follow-ups (as of 2026-12-06)
 

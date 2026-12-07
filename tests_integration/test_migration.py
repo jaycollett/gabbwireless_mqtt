@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -74,14 +76,14 @@ def legacy_unique_ids(hass: HomeAssistant, entry: MockConfigEntry) -> list[str]:
 async def test_migrate_entry_bumps_version_and_keeps_credentials(
     hass: HomeAssistant,
 ) -> None:
-    """Version 1 entries become version 2 with the stored credentials intact."""
+    """A 1.x entry becomes 2.1 with the stored credentials intact."""
     entry = make_entry(hass, version=1)
     assert await async_migrate_entry(hass, entry)
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (2, 1)
     assert entry.data == ENTRY_DATA
     # Running it again changes nothing.
     assert await async_migrate_entry(hass, entry)
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (2, 1)
     assert entry.data == ENTRY_DATA
 
 
@@ -91,10 +93,16 @@ async def test_migrate_entry_refuses_newer_version(hass: HomeAssistant) -> None:
     assert entry.version == 3
 
 
-async def test_upgrade_replaces_old_entries_and_reuses_entity_ids(
-    hass: HomeAssistant, lines, locations
+@pytest.mark.parametrize("smartcom_device_id", [None, "", 99999, "1234", "123456"])
+async def test_unmatched_upgrade_replaces_old_entries_and_reuses_entity_ids(
+    hass: HomeAssistant, lines, locations, smartcom_device_id
 ) -> None:
-    """After an upgrade no FiLIP-keyed entry is left and the entity ids carry over."""
+    """With no exact smartcom_device_id match, old entries are replaced.
+
+    Covers a line already moved off FiLIP (null id) and ids that differ. No
+    FiLIP-keyed entry is left and the new entities take over the entity ids.
+    """
+    lines[0]["smartcom_device_id"] = smartcom_device_id
     entry = make_entry(hass, version=1)
     old_device = add_legacy_registry_entries(hass, entry)
 
@@ -103,8 +111,9 @@ async def test_upgrade_replaces_old_entries_and_reuses_entity_ids(
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
-    assert entry.version == 2
-    assert entry.data == ENTRY_DATA
+    assert (entry.version, entry.minor_version) == (2, 2)
+    assert entry.data["username"] == ENTRY_DATA["username"]
+    assert entry.data["password"] == ENTRY_DATA["password"]
 
     dev_reg = dr.async_get(hass)
     assert dev_reg.async_get(old_device.id) is None
@@ -176,10 +185,12 @@ async def test_registry_cleanup_is_idempotent(
     assert len(dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)) == 1
 
 
-async def test_matched_device_is_rekeyed_in_place(
-    hass: HomeAssistant, lines, locations
+@pytest.mark.parametrize("smartcom_device_id", [12345, "12345", " 12345 "])
+async def test_device_matched_by_smartcom_device_id_is_rekeyed_in_place(
+    hass: HomeAssistant, lines, locations, smartcom_device_id
 ) -> None:
-    """When the matcher pairs an old device, its registry entries are kept."""
+    """A line whose smartcom_device_id equals the old id keeps its entries."""
+    lines[0]["smartcom_device_id"] = smartcom_device_id
     entry = make_entry(hass, version=1)
     old_device = add_legacy_registry_entries(hass, entry)
     registry = er.async_get(hass)
@@ -188,36 +199,109 @@ async def test_matched_device_is_rekeyed_in_place(
         key: registry.async_get(entity_id).id for _, key, entity_id in LEGACY_ENTITIES
     }
 
-    with (
-        mock_api(lines, locations),
-        patch(
-            "custom_components.gabb_wireless.migration.match_legacy_devices",
-            return_value={LEGACY_ID: GABB_ID},
-        ) as matcher,
-    ):
+    with mock_api(lines, locations):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    (candidates, devices), _ = matcher.call_args
-    assert candidates == [LegacyDevice(legacy_id=LEGACY_ID, name="Sam Example")]
-    assert set(devices) == {GABB_ID}
-
+    assert (entry.version, entry.minor_version) == (2, 2)
     # Same device entry, now identified by the gabb_id.
-    device = dr.async_get(hass).async_get(old_device.id)
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get(old_device.id)
     assert device is not None
     assert device.identifiers == {(DOMAIN, GABB_ID)}
+    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
     for platform, key, entity_id in LEGACY_ENTITIES:
         entity = registry.async_get(entity_id)
         if key == "firmware_version":
             assert entity is None
             continue
-        # Same registry entry (so history and customisations carry over).
+        # Same registry entry, so history and customisations carry over.
         assert entity.id == old_ids[key]
         assert entity.unique_id == f"{DOMAIN}_{GABB_ID}_{key}"
     assert registry.async_get("sensor.sam_example_battery").name == "Watch battery"
     assert hass.states.get("sensor.sam_example_battery").state == "88"
     assert legacy_unique_ids(hass, entry) == []
+    # No second copy of any entity: only the entities new in 1.0.0 were added.
+    keys = sorted(
+        entity.unique_id.removeprefix(f"{DOMAIN}_{GABB_ID}_")
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+    )
+    assert keys == sorted(
+        [key for _, key, _ in LEGACY_ENTITIES if key != "firmware_version"]
+        + ["charging", "speed", "altitude", "signal_strength"]
+    )
+
+
+async def test_migration_logs_ids_only(
+    hass: HomeAssistant, lines, locations, caplog
+) -> None:
+    """The log names which old device matched, without names or IMEIs."""
+    lines[0]["smartcom_device_id"] = 111
+    entry = make_entry(hass, version=1)
+    add_legacy_registry_entries(hass, entry, "111")
+    add_legacy_registry_entries(hass, entry, "222")
+    with caplog.at_level("INFO"), mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    text = caplog.text
+    assert f"0.4.x device 111 matched Gabb id {GABB_ID}" in text
+    assert "0.4.x device 222 has no match" in text
+    for private in ("Sam", "Example", "490154203237518", "5555550100", "hunter2"):
+        assert private not in text
+
+
+async def test_failed_sign_in_leaves_old_entries_for_after_reauth(
+    hass: HomeAssistant, lines, locations
+) -> None:
+    """An auth failure during the upgrade touches nothing; reauth finishes it."""
+    from custom_components.gabb_wireless.api import GabbAuthError
+
+    entry = make_entry(hass, version=1)
+    add_legacy_registry_entries(hass, entry)
+    before = sorted(legacy_unique_ids(hass, entry))
+
+    with mock_api(lines, locations) as (get_lines, _):
+        get_lines.side_effect = GabbAuthError
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert (entry.version, entry.minor_version) == (2, 1)
+        assert sorted(legacy_unique_ids(hass, entry)) == before
+        assert dr.async_get(hass).async_get_device(identifiers={(DOMAIN, LEGACY_ID)})
+        flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        assert len(flows) == 1
+
+        # Reauth succeeds and reloads the entry; the cleanup now runs.
+        get_lines.side_effect = None
+        with patch(
+            "custom_components.gabb_wireless.config_flow.GabbApiClient.async_login"
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                flows[0]["flow_id"], {"password": "new"}
+            )
+            await hass.async_block_till_done()
+    assert result["reason"] == "reauth_successful"
+    assert entry.state is ConfigEntryState.LOADED
+    assert (entry.version, entry.minor_version) == (2, 2)
+    assert legacy_unique_ids(hass, entry) == []
+
+
+async def test_registry_migration_runs_once(
+    hass: HomeAssistant, lines, locations
+) -> None:
+    """Once an entry is at 2.2 the registry cleanup is not run again."""
+    entry = make_entry(hass, version=1)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        with patch(
+            "custom_components.gabb_wireless.async_migrate_legacy_registry"
+        ) as cleanup:
+            await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+    cleanup.assert_not_called()
+    assert entry.state is ConfigEntryState.LOADED
 
 
 async def test_match_onto_unknown_device_is_ignored(
@@ -260,9 +344,36 @@ async def test_two_old_devices_cannot_claim_the_same_new_device(
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
 
-def test_default_matcher_matches_nothing(lines) -> None:
-    devices = {GABB_ID: GabbDevice(gabb_id=GABB_ID, line=lines[0])}
+def _cloud(lines, **line_updates) -> dict[str, GabbDevice]:
+    line = dict(lines[0], **line_updates)
+    return {GABB_ID: GabbDevice(gabb_id=GABB_ID, line=line)}
+
+
+@pytest.mark.parametrize(
+    ("smartcom_device_id", "expected"),
+    [
+        (12345, {LEGACY_ID: GABB_ID}),
+        ("12345", {LEGACY_ID: GABB_ID}),
+        (None, {}),
+        ("", {}),
+        (True, {}),
+        (1234, {}),
+        ("012345", {}),
+    ],
+)
+def test_matcher_needs_an_exact_smartcom_device_id(
+    lines, smartcom_device_id, expected
+) -> None:
     legacy = [LegacyDevice(legacy_id=LEGACY_ID, name="Sam Example")]
+    devices = _cloud(lines, smartcom_device_id=smartcom_device_id)
+    assert match_legacy_devices(legacy, devices) == expected
+
+
+def test_matcher_ignores_names_and_sole_devices(lines) -> None:
+    """One old device and one new device with the same name is not a match."""
+    legacy = [LegacyDevice(legacy_id=LEGACY_ID, name="Sam Example")]
+    devices = _cloud(lines, smartcom_device_id=None)
+    assert devices[GABB_ID].name == "Sam Example"
     assert match_legacy_devices(legacy, devices) == {}
 
 

@@ -54,6 +54,7 @@ async def test_user_flow_success(hass: HomeAssistant) -> None:
     assert result["data"] == USER_INPUT
     assert result["result"].unique_id == "parent@example.com"
     assert result["result"].version == 2
+    assert result["result"].minor_version == 2
     mock_login.assert_awaited_once()
     mock_lines.assert_awaited_once()
 
@@ -117,7 +118,11 @@ async def _start_reauth(hass: HomeAssistant) -> tuple[MockConfigEntry, dict]:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="parent@example.com",
-        data={"username": "parent@example.com", "password": "old"},
+        data={
+            "username": "parent@example.com",
+            "password": "old",
+            "refresh_token": "stale",
+        },
         version=2,
     )
     entry.add_to_hass(hass)
@@ -138,7 +143,12 @@ async def test_reauth_updates_password(hass: HomeAssistant) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
-    assert entry.data == {"username": "parent@example.com", "password": "new"}
+    # The new password is stored and the old refresh token is dropped.
+    assert entry.data == {
+        "username": "parent@example.com",
+        "password": "new",
+        "refresh_token": None,
+    }
     mock_login.assert_awaited_once()
     mock_lines.assert_not_awaited()
 

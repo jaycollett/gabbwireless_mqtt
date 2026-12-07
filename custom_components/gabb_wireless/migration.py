@@ -76,11 +76,26 @@ def match_legacy_devices(
 ) -> dict[str, str]:
     """Map old FiLIP device ids to gabb_ids.
 
-    Devices left out of the result are removed rather than rekeyed. Nothing
-    stored by the 0.4.x releases identifies a device on the new service, so no
-    match is attempted and every old entry is replaced.
+    The only accepted evidence is a line whose ``smartcom_device_id`` equals
+    the old FiLIP device id exactly. Names and "one old device, one new
+    device" are guesses and are not used. Lines that Gabb has already moved
+    off FiLIP report ``smartcom_device_id: null`` and so never match.
+
+    Devices left out of the result are removed rather than rekeyed.
     """
-    return {}
+    by_smartcom_id: dict[str, str] = {}
+    for gabb_id, device in devices.items():
+        smartcom_id = device.line.get("smartcom_device_id")
+        if smartcom_id is None or isinstance(smartcom_id, bool):
+            continue
+        smartcom_id = str(smartcom_id).strip()
+        if smartcom_id:
+            by_smartcom_id.setdefault(smartcom_id, gabb_id)
+    return {
+        legacy.legacy_id: by_smartcom_id[legacy.legacy_id]
+        for legacy in legacy_devices
+        if legacy.legacy_id in by_smartcom_id
+    }
 
 
 @callback
@@ -89,7 +104,9 @@ def async_migrate_legacy_registry(
 ) -> None:
     """Rekey or remove every 0.4.x registry entry of this config entry.
 
-    Safe to run on every setup: once no old entries are left it does nothing.
+    Runs once per config entry, after the first successful poll (see
+    ``async_setup_entry``). Running it again is harmless: once no old entries
+    are left it does nothing.
     """
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
@@ -154,6 +171,20 @@ def async_migrate_legacy_registry(
                 device.id, new_identifiers={(DOMAIN, gabb_id)}
             )
 
+    # Ids only: no names, IMEIs or phone numbers.
+    for legacy_id in sorted(legacy_ids):
+        if legacy_id in mapping:
+            _LOGGER.info(
+                "0.4.x device %s matched Gabb id %s; its entities were kept",
+                legacy_id,
+                mapping[legacy_id],
+            )
+        else:
+            _LOGGER.info(
+                "0.4.x device %s has no match on the Gabb cloud; its entities "
+                "were removed and will be created again",
+                legacy_id,
+            )
     _LOGGER.info(
         "Migrated Gabb Wireless entries from the 0.4.x releases: "
         "%s entities kept, %s removed",

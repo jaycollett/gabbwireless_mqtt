@@ -7,8 +7,9 @@ The integration now uses the Gabb cloud API, the one the MyGabb app talks to. Ga
 ### Changed
 
 - All data comes from the Gabb cloud API. The FiLIP client is removed.
-- Devices and entities are keyed on the Gabb id of the line. On upgrade the entries created by 0.4.x are removed before the new ones are created, so nothing is duplicated and the new entities take over the old entity ids when the device name is the same. Customisations made to the old entities are not carried over.
+- Devices and entities are keyed on the Gabb id of the line. On upgrade, a device is kept in place (entity ids, history and customisations included) when Gabb still reports its old FiLIP device id for the line. A device already moved off FiLIP cannot be matched: its old entries are removed before the new ones are created, so nothing is duplicated and the new entities take over the old entity ids when the device name is the same. Customisations made to those old entities are not carried over.
 - Your stored sign-in carries over. There is no need to remove and re-add the integration.
+- The refresh token is kept in the config entry, so a restart of Home Assistant does not sign in again from scratch.
 - The device name is the child's first and last name on the line. Model and device type come from the product name and SKU, and the phone number from the line.
 - Online is on when the device is not shut down and its last location report is under 45 minutes old. The cloud API has no online flag.
 - A device that is missing from Gabb's location response keeps its last known location and goes unavailable only after three polls in a row without it.

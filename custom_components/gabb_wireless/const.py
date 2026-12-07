@@ -10,6 +10,14 @@ DOMAIN = "gabb_wireless"
 VERSION = "1.0.0"
 
 CONF_SCAN_INTERVAL = "scan_interval"
+# The rotating refresh token, kept in the config entry between restarts.
+CONF_REFRESH_TOKEN = "refresh_token"
+
+# Config entry versions. 1.x entries were created by the 0.4.x releases, which
+# used the FiLIP service. 2.1 means the entry is on the cloud API but registry
+# entries from 0.4.x have not been dealt with yet; 2.2 means they have.
+ENTRY_VERSION = 2
+ENTRY_MINOR_VERSION = 2
 
 DEFAULT_SCAN_INTERVAL = 300
 MIN_SCAN_INTERVAL = 60

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from typing import Any
 
@@ -36,6 +37,8 @@ class FakeResponse:
         return self._body
 
     async def __aenter__(self) -> FakeResponse:
+        # Yield like a real network call, so concurrent requests interleave.
+        await asyncio.sleep(0)
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -272,3 +275,72 @@ async def test_unreadable_token_expiry_uses_fallback_lifetime(session, client) -
     session.add(LOCATIONS_URL, body=[])
     await client.async_get_locations()
     assert session.urls() == [LOGIN_URL, LOCATIONS_URL]
+
+
+async def test_stored_refresh_token_avoids_a_full_sign_in(session) -> None:
+    """A refresh token kept from an earlier run is used instead of signing in."""
+    client = GabbApiClient(
+        "parent@example.com", "hunter2", session, refresh_token="kept"
+    )
+    session.add(REFRESH_URL, body=token_response(refresh="rotated"))
+    session.add(LOCATIONS_URL, body=[])
+    await client.async_get_locations()
+    assert session.urls() == [REFRESH_URL, LOCATIONS_URL]
+    assert session.calls[0]["json"] == {"token": "kept"}
+
+
+async def test_stale_stored_refresh_token_falls_back_to_sign_in(session) -> None:
+    client = GabbApiClient(
+        "parent@example.com", "hunter2", session, refresh_token="expired"
+    )
+    session.add(REFRESH_URL, status=401, body={"message": "expired"})
+    session.add(LOGIN_URL, body=token_response())
+    session.add(LOCATIONS_URL, body=[])
+    await client.async_get_locations()
+    assert session.urls() == [REFRESH_URL, LOGIN_URL, LOCATIONS_URL]
+
+
+async def test_new_refresh_tokens_are_reported_to_the_caller(session) -> None:
+    """Each rotated refresh token is handed over once, for storing."""
+    stored: list[str] = []
+    client = GabbApiClient(
+        "parent@example.com", "hunter2", session, on_refresh_token=stored.append
+    )
+    session.add(LOGIN_URL, body=token_response(expires_in=30, refresh="refresh-1"))
+    session.add(REFRESH_URL, body=token_response(expires_in=30, refresh="refresh-2"))
+    session.add(REFRESH_URL, body=token_response(refresh="refresh-2"))
+    session.add(LOCATIONS_URL, body=[])
+    session.add(LOCATIONS_URL, body=[])
+    await client.async_login()
+    await client.async_get_locations()
+    await client.async_get_locations()
+    assert stored == ["refresh-1", "refresh-2"]
+
+
+async def test_concurrent_requests_share_one_renewal(session) -> None:
+    """Two requests arriving with no valid token cause a single refresh."""
+    client = GabbApiClient(
+        "parent@example.com", "hunter2", session, refresh_token="kept"
+    )
+    session.add(REFRESH_URL, body=token_response(refresh="rotated"))
+    session.add(LOCATIONS_URL, body=[])
+    session.add(LINES_URL, body={"lines": []})
+    await asyncio.gather(client.async_get_locations(), client.async_get_lines())
+    assert session.urls().count(REFRESH_URL) == 1
+    assert LOGIN_URL not in session.urls()
+
+
+async def test_concurrent_401s_share_one_renewal(session) -> None:
+    """When two requests are both rejected, only the first one renews."""
+    session.add(LOGIN_URL, body=token_response())
+    client = GabbApiClient("parent@example.com", "hunter2", session)
+    await client.async_login()
+
+    session.add(LOCATIONS_URL, status=401, body=None)
+    session.add(LINES_URL, status=401, body=None)
+    session.add(REFRESH_URL, body=token_response(refresh="rotated"))
+    session.add(LOCATIONS_URL, body=[])
+    session.add(LINES_URL, body={"lines": []})
+    await asyncio.gather(client.async_get_locations(), client.async_get_lines())
+    assert session.urls().count(REFRESH_URL) == 1
+    assert session.urls().count(LOGIN_URL) == 1

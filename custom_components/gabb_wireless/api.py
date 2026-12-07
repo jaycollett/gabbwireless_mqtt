@@ -11,7 +11,9 @@ The API is undocumented. Protocol notes, all confirmed against a live account:
 
 * Sign-in takes ``{"username", "password"}`` and returns a 15 minute access
   token and a 30 day refresh token, both JWTs. Wrong credentials are HTTP 422.
-* Refresh takes ``{"token": <refresh token>}`` and rotates both tokens.
+* Refresh takes ``{"token": <refresh token>}`` and rotates both tokens. The
+  caller can keep the refresh token across restarts, so a restart costs one
+  refresh and not a full sign-in.
 * Data requests need only ``Authorization: Bearer <access token>``.
 """
 
@@ -23,6 +25,7 @@ import binascii
 import datetime
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import aiohttp
@@ -102,14 +105,24 @@ class GabbApiClient:
         username: str,
         password: str,
         session: aiohttp.ClientSession,
+        *,
+        refresh_token: str | None = None,
+        on_refresh_token: Callable[[str], None] | None = None,
     ) -> None:
-        """Initialize the client. No I/O happens here."""
+        """Initialize the client. No I/O happens here.
+
+        ``refresh_token`` is one kept from an earlier run. ``on_refresh_token``
+        is called with every new refresh token so the caller can store it.
+        """
         self._username = username
         self._password = password
         self._session = session
         self._access_token: str | None = None
-        self._refresh_token: str | None = None
+        self._refresh_token: str | None = refresh_token or None
         self._access_expires: datetime.datetime | None = None
+        self._on_refresh_token = on_refresh_token
+        # Every sign-in and refresh happens under this lock, so concurrent
+        # requests share one renewal and never race each other.
         self._token_lock = asyncio.Lock()
 
     @property
@@ -163,8 +176,10 @@ class GabbApiClient:
         self._access_token = access
         self._access_expires = _token_expiry(access)
         refresh = body.get("refresh_token")
-        if isinstance(refresh, str) and refresh:
+        if isinstance(refresh, str) and refresh and refresh != self._refresh_token:
             self._refresh_token = refresh
+            if self._on_refresh_token is not None:
+                self._on_refresh_token(refresh)
 
     async def _login(self) -> None:
         status, body = await self._request(
@@ -221,7 +236,9 @@ class GabbApiClient:
         if status in _UNAUTHORIZED:
             _LOGGER.debug("Access token rejected (HTTP %s); renewing", status)
             async with self._token_lock:
-                await self._renew()
+                # Another request may have renewed while this one waited.
+                if self._access_token == token:
+                    await self._renew()
                 token = self._access_token
             status, body = await self._request("GET", url, bearer=token)
 
