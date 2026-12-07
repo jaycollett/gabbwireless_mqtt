@@ -1,0 +1,5 @@
+# Lint rules are selected explicitly. With no selection, ruff applies its
+# built-in default set, which changes between releases; CI installs ruff
+# unpinned, so a new release could fail the build with no code change.
+[lint]
+select = ["E4", "E7", "E9", "F"]

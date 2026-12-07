@@ -24,7 +24,9 @@ Users run one or the other, not both (duplicate devices otherwise). The Gabb API
 - `custom_components/gabb_wireless/manifest.json` `version` is the single source of truth. Bump it, update CHANGELOG.md, push to master.
 - `release.yml` creates GitHub release `v<version>` AND calls `BuildAndPublish.yml` via `workflow_call` in the same run.
 - **Gotcha:** releases created with `GITHUB_TOKEN` do not emit events, so a `release: published` trigger never fires for automated releases. That's why release.yml calls the Docker workflow directly. Don't "simplify" this back to event chaining; it silently breaks (it did, v0.4.0's image had to be backfilled via the `workflow_dispatch` trigger that was added for exactly that).
-- `ci.yml` blocks PRs whose manifest version wasn't bumped past the latest tag. Tags v0.4.0+ are v-prefixed; older ones (0.1.0..0.3.0) are not, the check handles both.
+- `ci.yml` blocks PRs that change shipped code (`custom_components/gabb_wireless`, `gabb/`, `gabb_mqtt_publisher.py`) without bumping the manifest version past the latest tag. Tags v0.4.0+ are v-prefixed; older ones (0.1.0..0.3.0) are not, the check handles both.
+- (2026-12-06) The version check used to run on every PR and every push to master. That failed every Dependabot PR, and it failed master itself on any push after a release, because by then the version equals the newest tag. It now runs on PRs only and passes when no shipped code changed. Dependency, CI, docs and test changes merge without a bump and ship with the next release.
+- (2026-12-06) Merging to master without a version bump does not release: `release.yml` skips when the `v<version>` tag already exists.
 - Publisher `__version__` in `gabb_mqtt_publisher.py` is versioned separately-ish; it was 0.4.0 when manifest went 0.4.1 (icon-only release). Keep them aligned when publisher code actually changes.
 
 ## Gotchas and decisions
@@ -37,6 +39,9 @@ Users run one or the other, not both (duplicate devices otherwise). The Gabb API
 - **OptionsFlowWithReload requires HA >= 2025.8**; hacs.json pins minimum 2025.1.0, so the integration uses a listener-based reload instead. If the minimum HA ever rises past 2025.8, this can be simplified.
 - **strings.json and translations/en.json must stay byte-identical**; ci.yml diffs them.
 - Integration test venv used during development: `/tmp/gabb_ha_test_venv` (ephemeral, rebuild with `pip install pytest-homeassistant-custom-component`).
+- (2026-12-06) **Ruff rules are pinned in `ruff.toml`** (`E4`, `E7`, `E9`, `F`). CI installs ruff unpinned, and ruff 0.17 widened its built-in default rule set, which turned CI red on master with no code change (UP017, I001, FURB162 in the integration). The wider set reports 18 findings across the repo, none of them bugs; adopting it is a separate cleanup that touches shipped code and so needs a version bump.
+- (2026-12-06) **GitHub disables scheduled workflows after 60 days without repo activity.** `Validate` and `Publish Docker` (the weekly image refresh) both went to `disabled_inactivity` around the end of September 2026. Check `gh workflow list --all` after any quiet stretch and re-enable with `gh workflow enable`.
+- (2026-12-06) CI does not build the Docker image or run the publisher tests in `tests/`. Dependabot PRs for `requirements.txt` or the `Dockerfile` base image get no real signal from CI; run `tests/` locally against the bumped versions before merging.
 - The publisher module imports with no env vars set (config resolution happens in `main()` via `Config.from_env()`). Keep it that way; tests rely on it.
 
 ## Verification commands
