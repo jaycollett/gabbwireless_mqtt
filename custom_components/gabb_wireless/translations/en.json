@@ -45,6 +45,12 @@
       }
     }
   },
+  "issues": {
+    "person_tracker_removed": {
+      "title": "Add the Gabb tracker back to each child's person",
+      "description": "The upgrade to the Gabb cloud replaced these device trackers: {trackers}.\n\nHome Assistant takes a replaced tracker off every person it was assigned to, so those people now show as unknown until the tracker is added again.\n\nGo to **Settings** > **People**, open each child, and pick their Gabb tracker again under the devices that track them. After that you can ignore this message."
+    }
+  },
   "entity": {
     "sensor": {
       "gps_date": {

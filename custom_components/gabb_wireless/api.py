@@ -15,6 +15,11 @@ The API is undocumented. Protocol notes, all confirmed against a live account:
   caller can keep the refresh token across restarts, so a restart costs one
   refresh and not a full sign-in.
 * Data requests need only ``Authorization: Bearer <access token>``.
+
+Only the sign-in endpoint turning the password down is an authentication
+failure. A 403 anywhere, or a 401 that survives a fresh sign-in, says nothing
+about the password (a firewall or an IP block answers the same way), so those
+are connection errors and the caller simply tries again later.
 """
 
 from __future__ import annotations
@@ -51,9 +56,10 @@ TOKEN_EXPIRY_MARGIN = datetime.timedelta(seconds=120)
 # Used when the access token carries no readable expiry.
 FALLBACK_TOKEN_LIFETIME = datetime.timedelta(minutes=10)
 
-# Sign-in answers 422 for wrong credentials; 401/403 are treated the same way.
-_LOGIN_REJECTED = (401, 403, 422)
-_UNAUTHORIZED = (401, 403)
+# Sign-in answers 422 for wrong credentials; 401 is treated the same way.
+# Refresh answers 401 for a token it does not accept.
+_LOGIN_REJECTED = (401, 422)
+_UNAUTHORIZED = (401,)
 
 
 class GabbApiError(Exception):
@@ -69,7 +75,7 @@ class GabbConnectionError(GabbApiError):
 
 
 class _TokenRejected(GabbApiError):
-    """Raised internally when a request or refresh is answered with 401/403."""
+    """Raised internally when the refresh token is turned down."""
 
 
 def _utcnow() -> datetime.datetime:
@@ -203,8 +209,11 @@ class GabbApiClient:
             raise GabbConnectionError(f"Gabb token refresh failed with HTTP {status}")
         self._store_tokens(body)
 
-    async def _renew(self) -> None:
-        """Get a new access token: refresh if possible, otherwise sign in."""
+    async def _renew(self) -> bool:
+        """Get a new access token: refresh if possible, otherwise sign in.
+
+        Returns True when the token came from a full sign-in.
+        """
         if self._refresh_token:
             try:
                 await self._refresh()
@@ -212,8 +221,9 @@ class GabbApiClient:
                 _LOGGER.debug("Refresh token rejected; signing in again")
                 self._refresh_token = None
             else:
-                return
+                return False
         await self._login()
+        return True
 
     async def async_login(self) -> None:
         """Sign in with the account credentials and store the tokens."""
@@ -223,26 +233,29 @@ class GabbApiClient:
     async def _async_get(self, url: str) -> Any:
         """GET a resource with the access token.
 
-        A 401 is answered with a token refresh, then with a full sign-in, and
-        only then reported as an authentication failure.
+        A 401 is answered with a token refresh and then with a full sign-in.
+        If the token from a fresh sign-in is turned down as well, the password
+        is evidently fine and something else is wrong, so that is reported as
+        a connection error.
         """
+        signed_in = False
         async with self._token_lock:
             if self._token_expiring:
-                await self._renew()
+                signed_in = await self._renew()
             token = self._access_token
 
         status, body = await self._request("GET", url, bearer=token)
 
-        if status in _UNAUTHORIZED:
+        if status in _UNAUTHORIZED and not signed_in:
             _LOGGER.debug("Access token rejected (HTTP %s); renewing", status)
             async with self._token_lock:
                 # Another request may have renewed while this one waited.
                 if self._access_token == token:
-                    await self._renew()
+                    signed_in = await self._renew()
                 token = self._access_token
             status, body = await self._request("GET", url, bearer=token)
 
-        if status in _UNAUTHORIZED:
+        if status in _UNAUTHORIZED and not signed_in:
             _LOGGER.debug("Renewed token rejected (HTTP %s); signing in", status)
             async with self._token_lock:
                 self._refresh_token = None
@@ -251,7 +264,9 @@ class GabbApiClient:
             status, body = await self._request("GET", url, bearer=token)
 
         if status in _UNAUTHORIZED:
-            raise GabbAuthError(f"Gabb rejected a fresh sign-in token (HTTP {status})")
+            raise GabbConnectionError(
+                f"Gabb turned down a token from a fresh sign-in (HTTP {status})"
+            )
         if status >= 400:
             raise GabbConnectionError(f"Gabb API returned HTTP {status} for {url}")
         if body is None:

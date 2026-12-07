@@ -144,11 +144,20 @@ class GabbConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error validating Gabb credentials")
                 errors["base"] = "unknown"
             else:
-                return self.async_update_reload_and_abort(
+                self.hass.config_entries.async_update_entry(
                     reauth_entry,
-                    # A token issued under the old password is not worth keeping.
-                    data_updates={CONF_PASSWORD: password, CONF_REFRESH_TOKEN: None},
+                    data={
+                        **reauth_entry.data,
+                        CONF_PASSWORD: password,
+                        # A token issued under the old password is not worth
+                        # keeping.
+                        CONF_REFRESH_TOKEN: None,
+                    },
                 )
+                # The entry has its own update listener, which only reloads
+                # for option changes, so the reload is asked for here.
+                self.hass.config_entries.async_schedule_reload(reauth_entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",

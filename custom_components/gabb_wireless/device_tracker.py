@@ -60,12 +60,6 @@ class GabbDeviceTracker(GabbEntity, TrackerEntity):
         return device.longitude if device else None
 
     @property
-    def battery_level(self) -> int | None:
-        """Return the device battery level."""
-        device = self.device
-        return device.battery_level if device else None
-
-    @property
     def location_accuracy(self) -> float:
         """Return the reported accuracy of the fix in meters, 0 if unknown."""
         device = self.device

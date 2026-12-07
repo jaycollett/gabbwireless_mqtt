@@ -120,7 +120,7 @@ class GabbDataUpdateCoordinator(DataUpdateCoordinator[dict[str, GabbDevice]]):
                     if device.available:
                         _LOGGER.debug(
                             "A Gabb device was missing from %s location responses "
-                            "in a row; marking it unavailable",
+                            "in a row; its location entities go unavailable",
                             device.missed_polls,
                         )
                     device.available = False

@@ -27,6 +27,8 @@ class GabbSensorEntityDescription(SensorEntityDescription):
     """Describes a Gabb Wireless sensor."""
 
     value_fn: Callable[[GabbDevice], StateType | datetime.datetime]
+    # False for values read from the line, which need no location report.
+    requires_location: bool = True
 
 
 SENSOR_DESCRIPTIONS: tuple[GabbSensorEntityDescription, ...] = (
@@ -73,24 +75,28 @@ SENSOR_DESCRIPTIONS: tuple[GabbSensorEntityDescription, ...] = (
         key="phone_number",
         translation_key="phone_number",
         entity_category=EntityCategory.DIAGNOSTIC,
+        requires_location=False,
         value_fn=lambda device: device.phone_number,
     ),
     GabbSensorEntityDescription(
         key="imei",
         translation_key="imei",
         entity_category=EntityCategory.DIAGNOSTIC,
+        requires_location=False,
         value_fn=lambda device: device.imei,
     ),
     GabbSensorEntityDescription(
         key="device_type",
         translation_key="device_type",
         entity_category=EntityCategory.DIAGNOSTIC,
+        requires_location=False,
         value_fn=lambda device: device.sku,
     ),
     GabbSensorEntityDescription(
         key="model",
         translation_key="model",
         entity_category=EntityCategory.DIAGNOSTIC,
+        requires_location=False,
         value_fn=lambda device: device.model,
     ),
 )
@@ -134,6 +140,7 @@ class GabbSensor(GabbEntity, SensorEntity):
         """Initialize the sensor."""
         super().__init__(coordinator, gabb_id, description.key)
         self.entity_description = description
+        self._requires_location = description.requires_location
 
     @property
     def native_value(self) -> StateType | datetime.datetime:

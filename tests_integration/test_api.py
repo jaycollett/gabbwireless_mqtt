@@ -98,7 +98,7 @@ async def test_login_sends_username_and_password_only(session, client) -> None:
     assert "api-key" not in {name.lower() for name in call["headers"]}
 
 
-@pytest.mark.parametrize("status", [401, 403, 422])
+@pytest.mark.parametrize("status", [401, 422])
 async def test_login_rejected_raises_auth_error(session, client, status) -> None:
     """Wrong credentials (HTTP 422 on the live service) are an auth error."""
     session.add(LOGIN_URL, status=status, body={"result": "Invalid username or password"})
@@ -208,6 +208,7 @@ async def test_rejected_refresh_falls_back_to_login(session, client) -> None:
 
 async def test_401_triggers_refresh_then_retry(session, client) -> None:
     session.add(LOGIN_URL, body=token_response())
+    await client.async_login()
     session.add(LOCATIONS_URL, status=401, body={"message": "Unauthorized"})
     session.add(REFRESH_URL, body=token_response(refresh="refresh-2"))
     session.add(LOCATIONS_URL, body=load_fixture("location_get_all.json"))
@@ -218,6 +219,7 @@ async def test_401_triggers_refresh_then_retry(session, client) -> None:
 
 async def test_401_after_refresh_triggers_full_login(session, client) -> None:
     session.add(LOGIN_URL, body=token_response())
+    await client.async_login()
     session.add(LOCATIONS_URL, status=401, body=None)
     session.add(REFRESH_URL, body=token_response(refresh="refresh-2"))
     session.add(LOCATIONS_URL, status=401, body=None)
@@ -235,16 +237,66 @@ async def test_401_after_refresh_triggers_full_login(session, client) -> None:
     ]
 
 
-async def test_401_after_refresh_and_login_raises_auth_error(session, client) -> None:
+async def test_401_after_a_fresh_sign_in_is_a_connection_error(session, client) -> None:
+    """A good password and a token still turned down is not an auth failure."""
     session.add(LOGIN_URL, body=token_response())
+    await client.async_login()
     session.add(LOCATIONS_URL, status=401, body=None)
     session.add(REFRESH_URL, body=token_response())
     session.add(LOCATIONS_URL, status=401, body=None)
     session.add(LOGIN_URL, body=token_response())
     session.add(LOCATIONS_URL, status=401, body=None)
 
-    with pytest.raises(GabbAuthError):
+    with pytest.raises(GabbConnectionError):
         await client.async_get_locations()
+    assert session.urls() == [
+        LOGIN_URL,
+        LOCATIONS_URL,
+        REFRESH_URL,
+        LOCATIONS_URL,
+        LOGIN_URL,
+        LOCATIONS_URL,
+    ]
+
+
+async def test_401_right_after_signing_in_is_not_retried(session) -> None:
+    """With no token yet the client signs in; a 401 on that token ends it."""
+    client = GabbApiClient("parent@example.com", "hunter2", session)
+    session.add(LOGIN_URL, body=token_response())
+    session.add(LOCATIONS_URL, status=401, body=None)
+
+    with pytest.raises(GabbConnectionError):
+        await client.async_get_locations()
+    assert session.urls() == [LOGIN_URL, LOCATIONS_URL]
+
+
+async def test_403_on_a_data_call_is_a_connection_error(session, client) -> None:
+    """A 403 (firewall, IP block) says nothing about the tokens or password."""
+    session.add(LOGIN_URL, body=token_response())
+    await client.async_login()
+    session.add(LOCATIONS_URL, status=403, body=None)
+
+    with pytest.raises(GabbConnectionError):
+        await client.async_get_locations()
+    # No refresh and no second sign-in were attempted.
+    assert session.urls() == [LOGIN_URL, LOCATIONS_URL]
+
+
+async def test_403_on_sign_in_is_a_connection_error(session, client) -> None:
+    session.add(LOGIN_URL, status=403, body=None)
+    with pytest.raises(GabbConnectionError):
+        await client.async_login()
+
+
+async def test_403_on_refresh_is_a_connection_error(session, client) -> None:
+    """A blocked refresh keeps the refresh token and does not sign in again."""
+    session.add(LOGIN_URL, body=token_response(expires_in=30))
+    await client.async_login()
+    session.add(REFRESH_URL, status=403, body=None)
+
+    with pytest.raises(GabbConnectionError):
+        await client.async_get_locations()
+    assert session.urls() == [LOGIN_URL, REFRESH_URL]
 
 
 async def test_password_rejected_during_renewal_raises_auth_error(
@@ -252,6 +304,7 @@ async def test_password_rejected_during_renewal_raises_auth_error(
 ) -> None:
     """A changed password surfaces as an auth error, not a connection error."""
     session.add(LOGIN_URL, body=token_response())
+    await client.async_login()
     session.add(LOCATIONS_URL, status=401, body=None)
     session.add(REFRESH_URL, status=401, body=None)
     session.add(LOGIN_URL, status=422, body={"result": "Invalid username or password"})

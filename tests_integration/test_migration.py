@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.gabb_wireless import async_migrate_entry
@@ -18,6 +19,7 @@ from custom_components.gabb_wireless.migration import (
     LegacyDevice,
     _split_unique_id,
     async_migrate_legacy_registry,
+    find_device,
     match_legacy_devices,
 )
 from custom_components.gabb_wireless.models import GabbDevice
@@ -117,7 +119,7 @@ async def test_unmatched_upgrade_replaces_old_entries_and_reuses_entity_ids(
 
     dev_reg = dr.async_get(hass)
     assert dev_reg.async_get(old_device.id) is None
-    assert dev_reg.async_get_device(identifiers={(DOMAIN, LEGACY_ID)}) is None
+    assert find_device(dev_reg, entry.entry_id, LEGACY_ID) is None
     devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
     assert [device.identifiers for device in devices] == [{(DOMAIN, GABB_ID)}]
 
@@ -245,7 +247,8 @@ async def test_migration_logs_ids_only(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     text = caplog.text
-    assert f"0.4.x device 111 matched Gabb id {GABB_ID}" in text
+    assert "0.4.x device 111 matched a device on the Gabb cloud" in text
+    assert GABB_ID not in text
     assert "0.4.x device 222 has no match" in text
     for private in ("Sam", "Example", "490154203237518", "5555550100", "hunter2"):
         assert private not in text
@@ -268,7 +271,7 @@ async def test_failed_sign_in_leaves_old_entries_for_after_reauth(
         assert entry.state is ConfigEntryState.SETUP_ERROR
         assert (entry.version, entry.minor_version) == (2, 1)
         assert sorted(legacy_unique_ids(hass, entry)) == before
-        assert dr.async_get(hass).async_get_device(identifiers={(DOMAIN, LEGACY_ID)})
+        assert find_device(dr.async_get(hass), entry.entry_id, LEGACY_ID)
         flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
         assert len(flows) == 1
 
@@ -389,3 +392,113 @@ def test_split_unique_id() -> None:
     assert _split_unique_id(f"gabb_wireless_{GABB_ID}_battery") == (GABB_ID, "battery")
     assert _split_unique_id("gabb_wireless_12345_speed") is None
     assert _split_unique_id("other_12345_battery") is None
+
+
+def person_issue(hass: HomeAssistant, entry: MockConfigEntry):
+    return ir.async_get(hass).async_get_issue(
+        DOMAIN, f"person_tracker_removed_{entry.entry_id}"
+    )
+
+
+async def test_replaced_tracker_raises_a_repair_issue(
+    hass: HomeAssistant, lines, locations
+) -> None:
+    """Home Assistant drops a removed tracker from people, so the user is told."""
+    entry = make_entry(hass, version=1)
+    add_legacy_registry_entries(hass, entry)
+    assert person_issue(hass, entry) is None
+
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    issue = person_issue(hass, entry)
+    assert issue is not None
+    assert issue.is_fixable is False
+    assert issue.is_persistent is True
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.translation_key == "person_tracker_removed"
+    assert issue.translation_placeholders == {"trackers": "device_tracker.sam_example"}
+
+
+async def test_kept_tracker_raises_no_repair_issue(
+    hass: HomeAssistant, lines, locations
+) -> None:
+    """A matched device keeps its tracker entry, so people are unaffected."""
+    lines[0]["smartcom_device_id"] = int(LEGACY_ID)
+    entry = make_entry(hass, version=1)
+    add_legacy_registry_entries(hass, entry)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert person_issue(hass, entry) is None
+
+
+async def test_fresh_install_raises_no_repair_issue(
+    hass: HomeAssistant, lines, locations
+) -> None:
+    entry = make_entry(hass)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert person_issue(hass, entry) is None
+
+
+def test_repair_issue_text_is_translated() -> None:
+    import json
+    from pathlib import Path
+
+    component = Path(__file__).parent.parent / "custom_components" / DOMAIN
+    for name in ("strings.json", "translations/en.json"):
+        issue = json.loads((component / name).read_text())["issues"][
+            "person_tracker_removed"
+        ]
+        assert issue["title"]
+        assert "{trackers}" in issue["description"]
+
+
+async def test_empty_line_list_does_not_remove_old_entries(
+    hass: HomeAssistant, freezer, lines, locations
+) -> None:
+    """No lines on the first poll proves nothing: the old entries wait.
+
+    When lines do show up, the old entries are dealt with before the new
+    entities are added, so nothing ends up duplicated.
+    """
+    import datetime
+
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    entry = make_entry(hass, version=1)
+    old_device = add_legacy_registry_entries(hass, entry)
+    before = sorted(legacy_unique_ids(hass, entry))
+
+    with mock_api([], []) as (get_lines, get_locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.LOADED
+        assert (entry.version, entry.minor_version) == (2, 1)
+        assert sorted(legacy_unique_ids(hass, entry)) == before
+        assert dr.async_get(hass).async_get(old_device.id) is not None
+        assert person_issue(hass, entry) is None
+
+        # An hour on, the line list is read again and now has the device.
+        get_lines.return_value = lines
+        get_locations.return_value = locations
+        freezer.tick(datetime.timedelta(hours=1, seconds=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    assert (entry.version, entry.minor_version) == (2, 2)
+    assert legacy_unique_ids(hass, entry) == []
+    registry = er.async_get(hass)
+    for platform, key, entity_id in LEGACY_ENTITIES:
+        if key != "firmware_version":
+            assert (
+                registry.async_get_entity_id(
+                    platform, DOMAIN, f"{DOMAIN}_{GABB_ID}_{key}"
+                )
+                == entity_id
+            )
+    assert hass.states.get("sensor.sam_example_battery").state == "88"

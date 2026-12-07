@@ -27,8 +27,8 @@ def test_field_mapping(lines, locations) -> None:
     assert device.sku == "gabb-watch-3e-silver"
     assert device.phone_number == "5555550100"
     assert device.imei == "490154203237518"
-    assert device.latitude == 35.1234
-    assert device.longitude == -80.5678
+    assert device.latitude == 10.0
+    assert device.longitude == 20.0
     assert device.accuracy == 12.817
     assert device.altitude == 210
     assert device.speed == 0
@@ -85,6 +85,8 @@ def test_parse_report_time(record, expected) -> None:
         (600, 0, False),
         (1, 1, False),
         (1, None, True),
+        (1, "0", True),
+        (1, "1", False),
     ],
 )
 def test_is_online(lines, locations, age_minutes, shutdown, expected) -> None:
@@ -105,10 +107,55 @@ def test_is_online_unknown_without_a_report(lines, locations) -> None:
 
 def test_non_numeric_values_are_ignored(lines, locations) -> None:
     locations[0].update(
-        latitude="35.1", battery_level=True, accuracy=0, plugged_in="yes"
+        latitude="north", longitude="nan", battery_level=True, accuracy=0,
+        plugged_in="yes", speed="",
     )
     device = _device(lines, locations)
     assert device.latitude is None
+    assert device.longitude is None
+    assert device.speed is None
     assert device.battery_level is None
     assert device.accuracy is None
     assert device.charging is None
+
+
+def test_numeric_strings_are_accepted(lines, locations) -> None:
+    """The API sends some numbers as strings; every numeric field takes them."""
+    locations[0].update(
+        latitude="10.5",
+        longitude=" -20.25 ",
+        accuracy="7.5",
+        altitude="210",
+        speed="1.5",
+        signal_strength="-87",
+        battery_level="42",
+        plugged_in="1",
+        shutdown="0",
+    )
+    device = _device(lines, locations)
+    assert device.latitude == 10.5
+    assert device.longitude == -20.25
+    assert device.accuracy == 7.5
+    assert device.altitude == 210
+    assert device.speed == 1.5
+    assert device.signal_strength == -87
+    assert device.battery_level == 42
+    assert device.charging is True
+    assert device.shutdown is False
+
+
+def test_absent_shutdown_key_counts_as_not_shut_down(lines, locations) -> None:
+    """With no shutdown field at all, online depends on the report's age."""
+    del locations[0]["shutdown"]
+    device = _device(lines, locations)
+    assert device.shutdown is None
+    assert device.is_online(REPORTED + datetime.timedelta(minutes=1)) is True
+    assert device.is_online(REPORTED + datetime.timedelta(minutes=46)) is False
+
+
+def test_repr_leaves_out_the_api_records(lines, locations) -> None:
+    """A device can be logged without leaking names, numbers or coordinates."""
+    text = repr(_device(lines, locations))
+    assert GABB_ID in text
+    for private in ("Sam", "Example", "490154203237518", "5555550100", "10.0", "20.0"):
+        assert private not in text

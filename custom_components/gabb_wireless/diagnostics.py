@@ -4,46 +4,55 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
+from .const import CONF_REFRESH_TOKEN
 from .coordinator import GabbConfigEntry
+from .models import GabbDevice
 
-# Everything that identifies the account, a child or a device, or says where
-# a device is. The account's security PIN never reaches this point (only
-# sign-in responses carry it and those are not kept), but it is listed anyway.
-TO_REDACT = {
-    CONF_USERNAME,
-    CONF_PASSWORD,
-    "access_token",
-    "refresh_token",
-    "token",
-    "security_pin",
-    "email",
-    "first_name",
-    "last_name",
-    "birthDate",
-    "birthday",
-    "profile_image",
-    "phone_number",
-    "mdn",
-    "imei",
-    "esn",
-    "icc",
-    "imsi",
-    "id",
-    "gabb_id",
-    "family_id",
-    "device_id",
-    "line_id",
-    "smartcom_device_id",
-    "latitude",
-    "longitude",
-    "altitude",
-    "timestamp",
-    "origional_timezone",
-}
+# Diagnostics are built from these fields and nothing else. The API records
+# are full of things that identify a child or say where a device is (names,
+# numbers, ids, coordinates, timestamps), and a list of fields to hide would
+# miss whatever Gabb adds next.
+LINE_FIELDS = ("sku", "productName", "status", "plan", "exclude_smartcom")
+LOCATION_FIELDS = (
+    "shutdown",
+    "battery_level",
+    "plugged_in",
+    "accuracy",
+    "source",
+    "location_technology",
+    "reason",
+)
+
+
+def _pick(record: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    """Copy the listed fields, keeping plain values only."""
+    return {
+        key: record[key]
+        for key in fields
+        if key in record and isinstance(record[key], (str, int, float, bool, type(None)))
+    }
+
+
+def _device_diagnostics(device: GabbDevice) -> dict[str, Any]:
+    location: dict[str, Any] | None = None
+    if device.location is not None:
+        location = _pick(device.location, LOCATION_FIELDS)
+        # How old the report is, in place of when it was made.
+        report_time = device.report_time
+        location["report_age_minutes"] = (
+            None
+            if report_time is None
+            else round((dt_util.utcnow() - report_time).total_seconds() / 60)
+        )
+    return {
+        "available": device.available,
+        "missed_polls": device.missed_polls,
+        "line": _pick(device.line, LINE_FIELDS),
+        "location": location,
+    }
 
 
 async def async_get_config_entry_diagnostics(
@@ -51,24 +60,14 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator = entry.runtime_data
-    devices = [
-        {
-            "available": device.available,
-            "missed_polls": device.missed_polls,
-            "line": async_redact_data(device.line, TO_REDACT),
-            "location": (
-                async_redact_data(device.location, TO_REDACT)
-                if device.location is not None
-                else None
-            ),
-        }
-        for device in (coordinator.data or {}).values()
-    ]
     return {
         "entry": {
             "version": entry.version,
-            "data": async_redact_data(dict(entry.data), TO_REDACT),
+            "minor_version": entry.minor_version,
             "options": dict(entry.options),
+            "has_refresh_token": bool(entry.data.get(CONF_REFRESH_TOKEN)),
         },
-        "devices": devices,
+        "devices": [
+            _device_diagnostics(device) for device in (coordinator.data or {}).values()
+        ],
     }

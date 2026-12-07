@@ -14,6 +14,9 @@ class GabbEntity(CoordinatorEntity[GabbDataUpdateCoordinator]):
     """Common base for all Gabb Wireless entities."""
 
     _attr_has_entity_name = True
+    # Entities fed by the location report go unavailable when the device stops
+    # reporting. Entities fed by the line alone set this to False.
+    _requires_location = True
 
     def __init__(
         self, coordinator: GabbDataUpdateCoordinator, gabb_id: str, key: str
@@ -42,4 +45,6 @@ class GabbEntity(CoordinatorEntity[GabbDataUpdateCoordinator]):
     def available(self) -> bool:
         """Unavailable when the line is gone or the device stopped reporting."""
         device = self.device
-        return super().available and device is not None and device.available
+        if not super().available or device is None:
+            return False
+        return device.available or not self._requires_location

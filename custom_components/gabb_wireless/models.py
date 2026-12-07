@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,10 +13,18 @@ UTC = datetime.timezone.utc
 
 
 def _number(value: Any) -> float | None:
-    """Return a real number, or None for anything else (including bools)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """Return a finite number, or None for anything else (including bools).
+
+    The API sends some numbers as strings (``timestamp`` for one), so numeric
+    strings are accepted for every numeric field.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _text(value: Any) -> str | None:
@@ -27,12 +36,11 @@ def _text(value: Any) -> str | None:
 
 
 def _flag(value: Any) -> bool | None:
-    """Read the API's 0/1 flags."""
+    """Read the API's 0/1 flags, also when they arrive as strings."""
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    return None
+    number = _number(value)
+    return None if number is None else number != 0
 
 
 def parse_report_time(location: dict[str, Any]) -> datetime.datetime | None:
@@ -70,11 +78,15 @@ class GabbDevice:
     """One child device: its line on the account plus its last location report."""
 
     gabb_id: str
-    line: dict[str, Any]
-    location: dict[str, Any] | None = None
+    # Raw API records. Kept out of the repr: they hold names, numbers and
+    # coordinates, and a repr can end up in a log line.
+    line: dict[str, Any] = field(repr=False)
+    location: dict[str, Any] | None = field(default=None, repr=False)
     # Consecutive location responses this device was missing from.
     missed_polls: int = 0
-    # False once the device has been missing for too many polls in a row.
+    # False once the device has been missing from too many location responses
+    # in a row. Only what comes from the location report depends on this; what
+    # comes from the line (model, phone number) stays available.
     available: bool = True
     _report_time: datetime.datetime | None = field(default=None, repr=False)
 

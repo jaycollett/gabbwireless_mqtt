@@ -8,17 +8,34 @@ on:
 
 jobs:
   test:
-    name: Test
+    name: Test (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The newest Home Assistant the test plugin supports.
+          - name: current Home Assistant
+            python-version: '3.14'
+            packages: pytest-homeassistant-custom-component
+          # The oldest release hacs.json allows. Plugin 0.13.205 pins Home
+          # Assistant 2025.1.4. Newer pycares starts a shutdown thread that
+          # this old plugin reports as a leak.
+          - name: Home Assistant 2025.1
+            python-version: '3.13'
+            packages: "'pytest-homeassistant-custom-component==0.13.205' 'pycares<4.9'"
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install ruff pytest-homeassistant-custom-component
+        run: pip install ruff ${{ matrix.packages }}
+
+      - name: Show Home Assistant version
+        run: python -c "import homeassistant.const as c; print(c.__version__)"
 
       - name: Run linting
         run: ruff check custom_components/gabb_wireless tests_integration

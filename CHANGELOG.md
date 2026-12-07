@@ -12,9 +12,15 @@ The integration now uses the Gabb cloud API, the one the MyGabb app talks to. Ga
 - The refresh token is kept in the config entry, so a restart of Home Assistant does not sign in again from scratch.
 - The device name is the child's first and last name on the line. Model and device type come from the product name and SKU, and the phone number from the line.
 - Online is on when the device is not shut down and its last location report is under 45 minutes old. The cloud API has no online flag.
-- A device that is missing from Gabb's location response keeps its last known location and goes unavailable only after three polls in a row without it.
+- A device that is missing from Gabb's location response keeps its last known location. After three polls in a row without it, the entities fed by the location report go unavailable. Phone number, IMEI, device type and model stay available.
+- Home Assistant asks for your password again only when Gabb's sign-in turns it down. Any other failure, a 403 included, is retried on the next poll.
+- The diagnostics download is built from a short list of fields (product, plan, battery, charging, accuracy, how the location was obtained, and the age of the last report). It contains no names, numbers, ids, coordinates or timestamps.
 - Setup now fails with a clear message when sign-in works but the account has no devices.
-- The device tracker's attributes are now limited to how the location was obtained.
+- The device tracker's attributes are now limited to how the location was obtained. The `battery_level` attribute is gone; use the battery sensor.
+
+### After upgrading from 0.4.x
+
+- If a device was recreated (see above) and its tracker was assigned to a person, add it back under **Settings → People**. Home Assistant removes a tracker from every person when its old entry is removed, and the person shows as unknown until you select the tracker again. A repair notice lists the trackers this applies to.
 
 ### Added
 

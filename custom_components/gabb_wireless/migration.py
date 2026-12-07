@@ -20,6 +20,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 
 from .const import DOMAIN
 from .models import GabbDevice
@@ -38,6 +39,8 @@ _LEGACY_KEYS = (
     "model",
     "imei",
 )
+ISSUE_PERSON_TRACKER_REMOVED = "person_tracker_removed"
+
 # Keys that no longer have an entity; these are removed even on a match.
 _RETIRED_KEYS = frozenset({"firmware_version"})
 
@@ -48,6 +51,20 @@ class LegacyDevice:
 
     legacy_id: str
     name: str | None
+
+
+def find_device(
+    dev_reg: dr.DeviceRegistry, entry_id: str, identifier: str
+) -> dr.DeviceEntry | None:
+    """Return this config entry's device with the given identifier.
+
+    A scan of the entry's devices, because the registry's own lookup by
+    identifier changed name between Home Assistant releases.
+    """
+    for device in dr.async_entries_for_config_entry(dev_reg, entry_id):
+        if (DOMAIN, identifier) in device.identifiers:
+            return device
+    return None
 
 
 def _is_gabb_id(value: str) -> bool:
@@ -146,6 +163,7 @@ def async_migrate_legacy_registry(
                 mapping[legacy_id] = gabb_id
 
     rekeyed = removed = 0
+    removed_trackers: list[str] = []
     for entity, legacy_id, key in legacy_entities:
         gabb_id = mapping.get(legacy_id)
         new_unique_id = f"{DOMAIN}_{gabb_id}_{key}"
@@ -156,28 +174,45 @@ def async_migrate_legacy_registry(
         ):
             ent_reg.async_remove(entity.entity_id)
             removed += 1
+            if entity.domain == "device_tracker":
+                removed_trackers.append(entity.entity_id)
         else:
             ent_reg.async_update_entity(entity.entity_id, new_unique_id=new_unique_id)
             rekeyed += 1
 
     for legacy_id, device in legacy_devices.items():
         gabb_id = mapping.get(legacy_id)
-        if gabb_id is None or dev_reg.async_get_device(
-            identifiers={(DOMAIN, gabb_id)}
-        ):
+        if gabb_id is None or find_device(dev_reg, entry.entry_id, gabb_id):
             dev_reg.async_remove_device(device.id)
         else:
             dev_reg.async_update_device(
                 device.id, new_identifiers={(DOMAIN, gabb_id)}
             )
 
-    # Ids only: no names, IMEIs or phone numbers.
+    if removed_trackers:
+        # Removing a tracker's registry entry makes Home Assistant drop it
+        # from every person it was assigned to, even though the new tracker
+        # takes the same entity id. Only the user can put it back.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"{ISSUE_PERSON_TRACKER_REMOVED}_{entry.entry_id}",
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_PERSON_TRACKER_REMOVED,
+            translation_placeholders={
+                "trackers": ", ".join(sorted(removed_trackers))
+            },
+        )
+
+    # The old FiLIP ids only: no gabb_ids, names, IMEIs or phone numbers.
     for legacy_id in sorted(legacy_ids):
         if legacy_id in mapping:
             _LOGGER.info(
-                "0.4.x device %s matched Gabb id %s; its entities were kept",
+                "0.4.x device %s matched a device on the Gabb cloud; its "
+                "entities were kept",
                 legacy_id,
-                mapping[legacy_id],
             )
         else:
             _LOGGER.info(

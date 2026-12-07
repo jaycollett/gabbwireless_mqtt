@@ -70,14 +70,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: GabbConfigEntry) -> bool
     # the registry has been touched, so the cleanup below runs after reauth.
     await coordinator.async_config_entry_first_refresh()
 
-    if entry.minor_version < ENTRY_MINOR_VERSION:
-        # Once per entry, and before any entity is created: old and new
-        # entries never coexist, and new entities can take over the entity
-        # ids the old ones used.
+    @callback
+    def _migrate_legacy_registry() -> None:
+        """Deal with the 0.4.x registry entries, once the lines are known.
+
+        Once per entry, and before any entity is created: old and new entries
+        never coexist, and new entities can take over the entity ids the old
+        ones used. An empty line list proves nothing about the old devices
+        (the account may be mid-move), so the step waits for a poll that
+        returns at least one line.
+        """
+        if entry.minor_version >= ENTRY_MINOR_VERSION or not coordinator.data:
+            return
         async_migrate_legacy_registry(hass, entry, coordinator.data)
         hass.config_entries.async_update_entry(
             entry, minor_version=ENTRY_MINOR_VERSION
         )
+
+    if entry.minor_version < ENTRY_MINOR_VERSION:
+        _migrate_legacy_registry()
+        # Registered before the platforms add their own listeners, and
+        # listeners run in that order, so when lines first show up on a later
+        # poll the old entries are dealt with before new entities are added.
+        entry.async_on_unload(coordinator.async_add_listener(_migrate_legacy_registry))
 
     entry.runtime_data = coordinator
     options = dict(entry.options)

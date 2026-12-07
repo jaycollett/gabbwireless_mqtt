@@ -48,7 +48,20 @@ Limits of the evidence: one account, one Gabb Watch 3e that was powered off (las
 - IMEI matching is not possible: 0.4.x stored the FiLIP id only, its IMEI sensor is not a restore-state entity, and the recorder is not queried.
 - **Accounts already dropped from FiLIP report `smartcom_device_id: null` (the owner's does), so nothing matches.** Their old entries are removed and they get fresh entities, under the same entity ids where the device name is unchanged. These are the accounts that had lost their devices on 0.4.x.
 - The old firmware sensor is removed in every case.
+- **Removing a tracker's registry entry makes Home Assistant's person component drop that entity id from every person**, even when a new entity takes the same id straight away. On the unmatched path every `person.<child>` ends up with no trackers and state unknown. The migration raises a persistent, non-fixable repair issue (`person_tracker_removed_<entry id>`) listing the removed trackers; the user has to re-add them under Settings > People. The integration never edits person storage.
+- The registry step waits for a poll that returns at least one line. An empty line list leaves the entry at 2.1 and the old entries alone; a coordinator listener registered before the platforms' listeners runs the step when lines first appear, so old entries are gone before new entities are added.
 - This path is tested with registry fixtures only. No account with a non-null `smartcom_device_id` was available, so the type and format of that field on a live line are unconfirmed; the matcher compares it as a trimmed string.
+
+## Decisions from the PR #32 review (2026-12-06)
+
+- **Auth failures come only from the sign-in endpoint rejecting the password** (401 or 422 there). A 403 anywhere and a 401 on a token from a fresh sign-in are connection errors, so a firewall or IP block cannot start a reauth loop. Refresh treats 401 and 422 as a rejected refresh token and falls back to sign-in.
+- **Availability is split.** `GabbDevice.available` goes false after three location responses without the device, and only entities with `_requires_location` follow it. Phone number, IMEI, device type and model come from the line and stay available.
+- **Diagnostics are an allowlist** (`LINE_FIELDS`, `LOCATION_FIELDS` in `diagnostics.py`) plus the report's age in minutes. A denylist leaked `created_at`, `updated_at` and `activation_date`. Add a field there only when it cannot identify or locate anyone.
+- **Reauth** updates the entry, calls `async_schedule_reload` and aborts. `async_update_reload_and_abort` logs a deprecation on an entry that has an update listener.
+- **Device lookup by identifier** goes through `migration.find_device`, a scan of the entry's devices. `DeviceRegistry.async_get_device` is deprecated on current Home Assistant and its replacement does not exist on 2025.1.
+- The tracker does not override `battery_level` (deprecated on `TrackerEntity`).
+- **CI runs two jobs:** Python 3.14 with the newest `pytest-homeassistant-custom-component`, and Python 3.13 with `0.13.205` (Home Assistant 2025.1.4, the minimum in `hacs.json`). The old job pins `pycares<4.9`; newer pycares starts a shutdown thread that the old test plugin reports as a leak.
+- Scheduled coordinator refreshes are background tasks. Tests that drive a real client through a poll must use `async_block_till_done(wait_background_tasks=True)`.
 
 ## Open follow-ups (as of 2026-12-06)
 

@@ -21,8 +21,9 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.gabb_wireless.api import GabbAuthError, GabbConnectionError
 from custom_components.gabb_wireless.const import DOMAIN, VERSION
+from custom_components.gabb_wireless.migration import find_device
 
-from .conftest import ENTRY_DATA, GABB_ID
+from .conftest import ENTRY_DATA, GABB_ID, token_response
 
 CLIENT = "custom_components.gabb_wireless.api.GabbApiClient"
 # The fixture's location report was made at this time.
@@ -46,7 +47,7 @@ def make_entry(hass: HomeAssistant, **kwargs) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="parent@example.com",
-        data=ENTRY_DATA,
+        data=kwargs.pop("data", ENTRY_DATA),
         version=kwargs.pop("version", 2),
         **kwargs,
     )
@@ -66,7 +67,8 @@ def state_of(hass: HomeAssistant, platform: str, key: str):
 async def poll(hass: HomeAssistant, freezer) -> None:
     freezer.tick(POLL)
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    # The scheduled refresh is a background task; wait for it as well.
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 def test_version_constant_matches_manifest() -> None:
@@ -90,7 +92,7 @@ async def test_setup_creates_entities(hass, freezer, lines, locations) -> None:
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, GABB_ID)})
+    device = find_device(dr.async_get(hass), entry.entry_id, GABB_ID)
     assert device is not None
     assert device.name == "Sam Example"
     assert device.manufacturer == "Gabb Wireless"
@@ -98,10 +100,11 @@ async def test_setup_creates_entities(hass, freezer, lines, locations) -> None:
     assert device.model_id == "gabb-watch-3e-silver"
 
     tracker = state_of(hass, "device_tracker", "device_tracker")
-    assert tracker.attributes["latitude"] == 35.1234
-    assert tracker.attributes["longitude"] == -80.5678
+    assert tracker.attributes["latitude"] == 10.0
+    assert tracker.attributes["longitude"] == 20.0
     assert tracker.attributes["gps_accuracy"] == 12.817
-    assert tracker.attributes["battery_level"] == 88
+    # Battery is the battery sensor's job; the tracker does not repeat it.
+    assert "battery_level" not in tracker.attributes
     assert tracker.attributes["source"] == "child_endpoint"
     assert tracker.attributes["location_technology"] == "Geolocation_API"
     # Nothing identifying rides along as an attribute.
@@ -183,12 +186,18 @@ async def test_missing_device_keeps_last_location_for_three_polls(
             await poll(hass, freezer)
             tracker = state_of(hass, "device_tracker", "device_tracker")
             assert tracker.state != "unavailable"
-            assert tracker.attributes["latitude"] == 35.1234
+            assert tracker.attributes["latitude"] == 10.0
             assert state_of(hass, "sensor", "battery").state == "88"
 
         await poll(hass, freezer)
         assert state_of(hass, "device_tracker", "device_tracker").state == "unavailable"
         assert state_of(hass, "sensor", "battery").state == "unavailable"
+        assert state_of(hass, "binary_sensor", "online").state == "unavailable"
+        # What comes from the line needs no location report and stays put.
+        assert state_of(hass, "sensor", "phone_number").state == "5555550100"
+        assert state_of(hass, "sensor", "imei").state == "490154203237518"
+        assert state_of(hass, "sensor", "device_type").state == "gabb-watch-3e-silver"
+        assert state_of(hass, "sensor", "model").state == "Gabb Watch 3e Silver"
 
         # It comes straight back when the device reports again.
         get_locations.return_value = locations
@@ -382,3 +391,176 @@ async def test_options_change_reloads_the_entry(hass, lines, locations) -> None:
         await hass.async_block_till_done()
     assert entry.runtime_data is not first
     assert entry.runtime_data.update_interval.total_seconds() == 120
+
+
+SECOND_ID = "22222222-2222-4222-8222-222222222222"
+
+
+def second_line(lines) -> dict:
+    return dict(
+        lines[0],
+        gabb_id=SECOND_ID,
+        first_name="Alex",
+        username="alex01",
+        mdn=5555550101,
+        imei=490154203237526,
+        productName="Gabb Phone 4",
+        sku="gabb-phone-4",
+    )
+
+
+def state_for(hass: HomeAssistant, gabb_id: str, platform: str, key: str):
+    entity_id = er.async_get(hass).async_get_entity_id(
+        platform, DOMAIN, f"{DOMAIN}_{gabb_id}_{key}"
+    )
+    assert entity_id is not None, f"no {platform} entity for {key}"
+    return hass.states.get(entity_id)
+
+
+async def test_two_lines_make_two_devices(hass, freezer, lines, locations) -> None:
+    """Each line gets its own device and its own values."""
+    freezer.move_to(REPORTED + datetime.timedelta(minutes=5))
+    lines.append(second_line(lines))
+    locations.append(
+        dict(
+            locations[0],
+            id="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            gabb_id=SECOND_ID,
+            latitude=11.0,
+            longitude=21.0,
+            battery_level=40,
+            plugged_in=1,
+        )
+    )
+    entry = make_entry(hass)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    dev_reg = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert sorted(device.name for device in devices) == ["Alex Example", "Sam Example"]
+    assert find_device(dev_reg, entry.entry_id, SECOND_ID).model == "Gabb Phone 4"
+
+    first = state_for(hass, GABB_ID, "device_tracker", "device_tracker")
+    second = state_for(hass, SECOND_ID, "device_tracker", "device_tracker")
+    assert (first.attributes["latitude"], first.attributes["longitude"]) == (10.0, 20.0)
+    assert (second.attributes["latitude"], second.attributes["longitude"]) == (
+        11.0,
+        21.0,
+    )
+    assert state_for(hass, GABB_ID, "sensor", "battery").state == "88"
+    assert state_for(hass, SECOND_ID, "sensor", "battery").state == "40"
+    assert state_for(hass, GABB_ID, "binary_sensor", "charging").state == "off"
+    assert state_for(hass, SECOND_ID, "binary_sensor", "charging").state == "on"
+    assert state_for(hass, SECOND_ID, "sensor", "phone_number").state == "5555550101"
+
+
+async def test_line_without_a_location_record(hass, freezer, lines, locations) -> None:
+    """A line get-all never mentions keeps the entities that need no location."""
+    freezer.move_to(REPORTED + datetime.timedelta(minutes=5))
+    lines.append(second_line(lines))
+    entry = make_entry(hass)
+    with mock_api(lines, locations):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        # Nothing to show yet, but nothing is unavailable either.
+        assert state_for(hass, SECOND_ID, "sensor", "battery").state == "unknown"
+        assert state_for(hass, SECOND_ID, "binary_sensor", "online").state == "unknown"
+        assert state_for(hass, SECOND_ID, "sensor", "model").state == "Gabb Phone 4"
+
+        await poll(hass, freezer)
+        await poll(hass, freezer)  # third response without this device
+
+    for platform, key in (
+        ("device_tracker", "device_tracker"),
+        ("sensor", "battery"),
+        ("sensor", "gps_date"),
+        ("sensor", "speed"),
+        ("binary_sensor", "online"),
+        ("binary_sensor", "charging"),
+    ):
+        assert state_for(hass, SECOND_ID, platform, key).state == "unavailable"
+    assert state_for(hass, SECOND_ID, "sensor", "phone_number").state == "5555550101"
+    assert state_for(hass, SECOND_ID, "sensor", "imei").state == "490154203237526"
+    assert state_for(hass, SECOND_ID, "sensor", "device_type").state == "gabb-phone-4"
+    assert state_for(hass, SECOND_ID, "sensor", "model").state == "Gabb Phone 4"
+    # The device that does report is untouched.
+    assert state_for(hass, GABB_ID, "sensor", "battery").state == "88"
+
+
+async def test_real_client_recovers_or_asks_for_reauth(
+    hass, freezer, lines, locations
+) -> None:
+    """The real client behind the coordinator, fed by a fake HTTP session.
+
+    Covers the whole chain: a rejected access token, a rejected refresh
+    token, a new sign-in, a block that is not about credentials, and at last
+    a password that Gabb turns down.
+    """
+    from custom_components.gabb_wireless.api import (
+        LINES_URL,
+        LOCATIONS_URL,
+        LOGIN_URL,
+        REFRESH_URL,
+    )
+
+    from .test_api import FakeSession
+
+    freezer.move_to(REPORTED + datetime.timedelta(minutes=1))
+    session = FakeSession()
+    session.add(LOGIN_URL, body=token_response(3600, "refresh-1"))
+    session.add(LINES_URL, body={"lines": lines})
+    session.add(LOCATIONS_URL, body=locations)
+
+    entry = make_entry(hass)
+    with patch(
+        "custom_components.gabb_wireless.async_get_clientsession", return_value=session
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert session.urls() == [LOGIN_URL, LINES_URL, LOCATIONS_URL]
+        assert entry.data["refresh_token"] == "refresh-1"
+        assert state_of(hass, "sensor", "battery").state == "88"
+
+        # Access token and refresh token both rejected: a new sign-in fixes it.
+        session.calls.clear()
+        session.add(LOCATIONS_URL, status=401)
+        session.add(REFRESH_URL, status=401)
+        session.add(LOGIN_URL, body=token_response(3600, "refresh-2"))
+        session.add(LOCATIONS_URL, body=[dict(locations[0], battery_level=77)])
+        await poll(hass, freezer)
+        assert session.urls() == [LOCATIONS_URL, REFRESH_URL, LOGIN_URL, LOCATIONS_URL]
+        assert state_of(hass, "sensor", "battery").state == "77"
+        assert entry.data["refresh_token"] == "refresh-2"
+        assert entry.state is ConfigEntryState.LOADED
+
+        # A 403 is a failed poll and nothing more: no renewal, no reauth.
+        session.calls.clear()
+        session.add(LOCATIONS_URL, status=403)
+        await poll(hass, freezer)
+        assert session.urls() == [LOCATIONS_URL]
+        assert not entry.runtime_data.last_update_success
+        assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+        # The next poll works again.
+        session.calls.clear()
+        session.add(LOCATIONS_URL, body=locations)
+        await poll(hass, freezer)
+        assert entry.runtime_data.last_update_success
+
+        # The password no longer works: refresh fails, sign-in is turned down.
+        session.calls.clear()
+        session.add(LOCATIONS_URL, status=401)
+        session.add(REFRESH_URL, status=401)
+        session.add(LOGIN_URL, status=422, body={"result": "Invalid username or password"})
+        await poll(hass, freezer)
+        assert session.urls() == [LOCATIONS_URL, REFRESH_URL, LOGIN_URL]
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+    # The session saw the password only in sign-in requests.
+    for call in session.calls:
+        if call["url"] != LOGIN_URL:
+            assert "hunter2" not in json.dumps(call["json"] or {})

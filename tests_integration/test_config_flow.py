@@ -186,3 +186,45 @@ async def test_options_flow_clamps_interval(hass: HomeAssistant) -> None:
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {"scan_interval": 120}
+
+
+async def test_reauth_on_a_loaded_entry_reloads_it_quietly(
+    hass: HomeAssistant, caplog
+) -> None:
+    """Reauth on a running entry reloads it once and logs no deprecation."""
+    from .conftest import load_fixture
+    from .test_init import make_entry, mock_api
+
+    lines = load_fixture("devices_full.json")["lines"]
+    locations = load_fixture("location_get_all.json")
+    entry = make_entry(hass)
+    with mock_api(lines, locations) as (get_lines, _):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        first = entry.runtime_data
+
+        result = await entry.start_reauth_flow(hass)
+        assert result["step_id"] == "reauth_confirm"
+        caplog.clear()
+        with patch(f"{CLIENT}.async_login", AsyncMock()) as mock_login:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"password": "new"}
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reauth_successful"
+        mock_login.assert_awaited_once()
+        assert entry.data["password"] == "new"
+        assert entry.data.get("refresh_token") is None
+        # Reloaded exactly once: a new coordinator, one more line fetch.
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert entry.runtime_data is not first
+        assert get_lines.await_count == 2
+
+    for record in caplog.records:
+        message = record.getMessage().lower()
+        assert "deprecat" not in message, message
+        assert "create a bug report" not in message, message
+        assert "async_update_reload_and_abort" not in message, message
