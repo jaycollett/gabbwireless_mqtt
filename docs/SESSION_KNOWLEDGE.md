@@ -63,11 +63,20 @@ Limits of the evidence: one account, one Gabb Watch 3e that was powered off (las
 - **CI runs two jobs:** Python 3.14 with the newest `pytest-homeassistant-custom-component`, and Python 3.13 with `0.13.205` (Home Assistant 2025.1.4, the minimum in `hacs.json`). The old job pins `pycares<4.9`; newer pycares starts a shutdown thread that the old test plugin reports as a leak.
 - Scheduled coordinator refreshes are background tasks. Tests that drive a real client through a poll must use `async_block_till_done(wait_background_tasks=True)`.
 
-## Open follow-ups (as of 2026-12-06)
+## Release 1.0.0 and HACS status (2026-12-07 UTC)
 
-- **hacs/default PR #8441 was closed as stale on 2026-10-24 without being merged** (https://github.com/hacs/default/pull/8441). The repo is not in the HACS default list, so the README keeps the custom-repository steps. To try again, reopen that PR or open a new one from the `jaycollett/default` fork; do not request reviews, the HACS template threatens closure for that. If it ever merges: close repo issue #21 and drop README install steps 1 to 3.
-- The GitHub repo description and the `mqtt` topic still mention the Docker MQTT publisher. Update them once 1.0.0 is released.
+- **1.0.0 is released.** PR #32 was squash-merged as `1d67d28`; `release.yml` created tag `v1.0.0` on that commit and the GitHub release. The auto-generated release body was replaced by hand with notes written for people updating through HACS (`gh release edit v1.0.0 --notes-file ...`). Do that for every release: HACS shows the release body in its update dialog, and the generated one is only a PR list.
+- Issue #30 has a comment asking the reporter to update and confirm. It stays open until they do; whether their account was moved off FiLIP is not known.
+- The repo description no longer mentions the publisher. Topics: `mqtt` removed, `integration` and `hacs-integration` added.
+- **HACS default list: hacs/default PR #15836 is open** (https://github.com/hacs/default/pull/15836), from branch `add-gabbwireless-mqtt-v1` of the `jaycollett/default` fork. It replaces #8441.
+  - #8441 could not be reopened. GitHub refused (`Could not open the pull request`), both after new commits were pushed to its branch and after the branch was put back to its original commit. Its branch `add-gabbwireless-mqtt` is back at the original commit and can be deleted.
+  - #8441 had also failed the `Sorted` check. `scripts/is_sorted.py` in hacs/default sorts with `str.casefold`, so `jaycollett/gabbwireless_mqtt` goes before `jaycollett/OpenIRBlaster`. Run that script before pushing.
+  - **Open problem:** hacs-bot did not add the `New default repository` label to #15836, so `Require Pull Request labels` fails and the repository checks (HACS action, Hassfest, Owner, Releases) are skipped. `JQ`, `JSON schema`, `Sorted` and `Editable PR` pass. The PR was first opened without the template's hidden `<!-- tid:... -->` marker; the body now matches the template exactly, and one close and reopen did not make the bot label it. Only the bot or a maintainer can add the label. Fill the body from the raw template file, comments and marker included, the first time.
+  - Do not request reviews or comment to chase it; the template and the bot both say that gets a PR closed. Reviews take months.
+  - Requirements were checked against https://hacs.xyz/docs/publish/start and `/include` on this date and all are met: public repo, description, topics, README, `hacs.json` with a name, manifest keys, `brand/icon.png` inside the integration, MIT license detected by GitHub, issues enabled, a full release, and passing HACS and hassfest actions with no ignored checks.
+  - If it merges: drop the custom-repository steps from the README install section. Issue #21 (the request to publish on HACS) is already closed.
 - The upgrade from 0.4.x has only been exercised in tests. Watch the first reports after release.
+- The repair issue raised when a tracker is replaced never clears by itself; the user has to ignore it.
 
 ## Release flow (do not break this)
 
